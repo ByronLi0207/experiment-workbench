@@ -36,15 +36,7 @@ def _schedule(looks, n_pairs):
     return np.asarray(looks)
 
 
-def monitor_paths(control, treatment, looks=None, alpha=.05):
-    """Evaluate monitor paths on binary arrays shaped as pairs or runs-by-pairs.
-
-    `fixed_reject` refers to the last look. `peeking_reject` reuses the
-    ordinary two-sided score p-value at each scheduled look. `anytime_reject`
-    refers to crossing the e-threshold at any of the same looks. The score
-    comparator assumes independent arms and is illustrative when pairs contain
-    correlated outcomes. Scalar paths are returned with one run dimension.
-    """
+def _paths(control, treatment, looks, alpha):
     control = np.atleast_2d(_binary(control, "control", dimensions=(1, 2)))
     treatment = np.atleast_2d(_binary(treatment, "treatment", dimensions=(1, 2)))
     if control.shape != treatment.shape:
@@ -61,12 +53,6 @@ def monitor_paths(control, treatment, looks=None, alpha=.05):
     e_values = np.full(log_e.shape, np.inf)
     np.exp(log_e, out=e_values, where=log_e <= math.log(sys.float_info.max))
     running_max = np.maximum(0, np.maximum.accumulate(log_e, axis=1))
-    fixed_p = pooled_score_p_value(
-        np.cumsum(control, axis=1)[:, indexes],
-        np.cumsum(treatment, axis=1)[:, indexes],
-        looks,
-        looks,
-    )
     return {
         "looks": looks,
         "treatment_wins": treatment_wins,
@@ -74,10 +60,32 @@ def monitor_paths(control, treatment, looks=None, alpha=.05):
         "log_e": log_e,
         "e_values": e_values,
         "anytime_p_values": np.exp(-running_max),
+        "anytime_reject": (log_e >= -math.log(alpha)).any(axis=1),
+    }
+
+
+def monitor_paths(control, treatment, looks=None, alpha=.05):
+    """Evaluate a paired e-process and independent-arm score comparators in a batch.
+
+    The independent-arm score comparator is illustrative when pairs contain
+    correlated outcomes. Scalar paths are returned with one run dimension.
+    `fixed_reject` is final, and `peeking_reject` and `anytime_reject` consider
+    all scheduled looks.
+    """
+    alpha = _probability(alpha, "alpha")
+    path = _paths(control, treatment, looks, alpha)
+    looks = path["looks"]
+    fixed_p = pooled_score_p_value(
+        np.cumsum(np.atleast_2d(control), axis=1)[:, looks - 1],
+        np.cumsum(np.atleast_2d(treatment), axis=1)[:, looks - 1],
+        looks,
+        looks,
+    )
+    return {
+        **path,
         "fixed_p_values": fixed_p,
         "fixed_reject": fixed_p[:, -1] <= alpha,
         "peeking_reject": (fixed_p <= alpha).any(axis=1),
-        "anytime_reject": (log_e >= -math.log(alpha)).any(axis=1),
     }
 
 
@@ -95,7 +103,7 @@ def sequential_test(control, treatment, alpha=.05, looks=None):
     control = _binary(control, "control")
     treatment = _binary(treatment, "treatment")
     alpha = _probability(alpha, "alpha")
-    path = monitor_paths(control, treatment, looks, alpha)
+    path = _paths(control, treatment, looks, alpha)
     rows = []
     for index, pairs in enumerate(path["looks"]):
         tw = int(path["treatment_wins"][0, index])
@@ -110,7 +118,6 @@ def sequential_test(control, treatment, alpha=.05, looks=None):
                 "log_e": float(path["log_e"][0, index]),
                 "e_value": e_value if math.isfinite(e_value) else None,
                 "anytime_p": float(path["anytime_p_values"][0, index]),
-                "fixed_p_value": float(path["fixed_p_values"][0, index]),
             }
         )
     crossing = next((row["pairs"] for row in rows if row["log_e"] >= -math.log(alpha)), None)

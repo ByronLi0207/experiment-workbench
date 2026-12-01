@@ -7,6 +7,10 @@ import numpy as np
 from scipy import stats
 
 
+class InsufficientCupedSample(ValueError):
+    """The pilot or held-out evaluation lacks two rows in an arm."""
+
+
 def _probability(value, name):
     value = float(value)
     if not 0 < value < 1:
@@ -278,7 +282,7 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
     control = ~pilot & (assignment == 0)
     treatment = ~pilot & (assignment == 1)
     if min(mask.sum() for mask in (pilot_control, pilot_treatment, control, treatment)) < 2:
-        raise ValueError("CUPED requires at least two rows per arm in both pilot and evaluation")
+        raise InsufficientCupedSample("CUPED requires at least two rows per arm in both pilot and evaluation.")
 
     # Center and scale before fitting to avoid squaring raw covariate magnitudes.
     scale = float(np.abs(covariate).max()) or 1.0
@@ -314,6 +318,7 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
         half = float(stats.t.isf(alpha / 2, df)) * se
         ci_lower, ci_upper = effect - half, effect + half
         status = raw["status"]
+    scores = {key: value for key, value in raw.items() if key not in ("control_rate", "treatment_rate")}
     return {
         "theta": theta if math.isfinite(theta) else None,
         "covariate_center": center * scale,
@@ -322,9 +327,9 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
         "pilot_status": "ok" if cross else "constant_within_arm_covariate",
         "raw": raw,
         "adjusted": {
-            **raw,
-            "control_rate": control_rate,
-            "treatment_rate": treatment_rate,
+            **scores,
+            "control_score": control_rate,
+            "treatment_score": treatment_rate,
             "effect": effect,
             "standard_error": se,
             "ci_lower": ci_lower,
@@ -333,6 +338,8 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
             "degrees_of_freedom": df,
             "status": status,
         },
+        "raw_variance": raw_variance,
+        "adjusted_variance": vc + vt,
         "variance_reduction": 1 - (vc + vt) / raw_variance if raw_variance else None,
     }
 

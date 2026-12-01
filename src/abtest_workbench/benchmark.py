@@ -1,10 +1,10 @@
-"""Compare stopping rules under simulated and observed-outcome sharp nulls."""
+"""Compare stopping rules under simulated alternatives and two null scenarios."""
 
 from math import log
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.stats import binomtest
+from scipy.stats import binom, binomtest
 
 from .sequential import paired_log_e
 from .statistics import _binary, _integer, _probability, pooled_score_p_value
@@ -17,16 +17,20 @@ def run_benchmark(
     pairs: int = 2_000,
     looks: int = 20,
     baseline: float = 0.05,
+    alternative_lift: float = 0.02,
     alpha: float = 0.05,
     seed: int = 20_261_201,
 ) -> dict:
-    """Return rejection frequencies and 95% Monte Carlo intervals under two nulls.
+    """Return rejection frequencies and 95% Monte Carlo intervals.
 
     The comparison uses a common schedule of completed balanced pairs. Under the
     simulated null, both arms independently draw from Bernoulli(baseline). Under
     the replay null, a single sample and its pair order are held fixed across
     replications, and each pair is independently rerandomized with a fair coin.
-    Pass one arm's observed outcomes for a replay conditioned on that arm.
+    Pass one arm's observed outcomes for a replay conditioned on that arm. The
+    separate alternative simulation uses the same schedule and draws independent
+    binary outcomes at baseline and baseline plus alternative_lift. The lift must
+    change the risk and keep the treatment rate strictly between zero and one.
     """
     replications = _integer(replications, "replications", 1)
     pairs = _integer(pairs, "pairs", 1)
@@ -36,6 +40,10 @@ def run_benchmark(
         raise ValueError("looks cannot exceed the number of pairs")
     baseline = _probability(baseline, "baseline")
     alpha = _probability(alpha, "alpha")
+    alternative_lift = float(alternative_lift)
+    treatment_rate = _probability(baseline + alternative_lift, "baseline + alternative_lift")
+    if treatment_rate == baseline:
+        raise ValueError("alternative_lift must change the treatment rate")
 
     outcomes = _binary(real_outcomes, "real_outcomes")
     if outcomes.size < 2 * pairs:
@@ -43,7 +51,7 @@ def run_benchmark(
 
     schedule = np.array([(look * pairs) // looks for look in range(1, looks + 1)])
     block_sizes = np.diff(schedule, prepend=0)
-    simulation_seed, replay_seed = np.random.SeedSequence(seed).spawn(2)
+    simulation_seed, replay_seed, alternative_seed = np.random.SeedSequence(seed).spawn(3)
     simulation = np.random.default_rng(simulation_seed)
     replay = np.random.default_rng(replay_seed)
 
@@ -56,16 +64,18 @@ def run_benchmark(
         discordance_probability,
         baseline ** 2,
     )
-    simulated = np.stack(
-        [
-            simulation.multinomial(block_size, outcome_probabilities, size=replications)
-            for block_size in block_sizes
-        ],
-        axis=1,
+    sim_treatment_wins, sim_control_wins, sim_both = _simulate_pair_counts(
+        simulation, block_sizes, outcome_probabilities, replications
     )
-    sim_treatment_wins = simulated[:, :, 1]
-    sim_control_wins = simulated[:, :, 2]
-    sim_both = simulated[:, :, 3]
+    alternative_probabilities = (
+        (1 - baseline) * (1 - treatment_rate),
+        (1 - baseline) * treatment_rate,
+        baseline * (1 - treatment_rate),
+        baseline * treatment_rate,
+    )
+    alt_treatment_wins, alt_control_wins, alt_both = _simulate_pair_counts(
+        np.random.default_rng(alternative_seed), block_sizes, alternative_probabilities, replications
+    )
 
     # Flipping individual fair coins within a fixed block is equivalent to one
     # binomial draw on the number of discordant pairs in that block.
@@ -85,6 +95,21 @@ def run_benchmark(
         "pairs": pairs,
         "looks": schedule.tolist(),
         "seed": seed,
+        "alternative": {
+            "id": "simulated_alternative",
+            "label": "Simulated nonzero lift",
+            "description": "Independent binary outcomes at distinct control and treatment event rates.",
+            "baseline": baseline,
+            "treatment_rate": treatment_rate,
+            "absolute_lift": alternative_lift,
+            "realized_event_rate": float(
+                (alt_treatment_wins + alt_control_wins + 2 * alt_both).sum()
+                / (2 * pairs * replications)
+            ),
+            "results": _compare_stopping_rules(
+                alt_treatment_wins, alt_control_wins, alt_both, schedule, alpha
+            ),
+        },
         "scenarios": [
             {
                 "id": "simulated",
@@ -117,6 +142,14 @@ def run_benchmark(
     }
 
 
+def _simulate_pair_counts(rng, block_sizes, probabilities, replications):
+    counts = np.stack(
+        [rng.multinomial(size, probabilities, size=replications) for size in block_sizes],
+        axis=1,
+    )
+    return counts[:, :, 1], counts[:, :, 2], counts[:, :, 3]
+
+
 def _compare_stopping_rules(treatment_wins, control_wins, both_successes, schedule, alpha):
     """Reduce block counts into first-crossing events on the common look grid."""
     treatment_cumulative = np.cumsum(treatment_wins, axis=-1)
@@ -130,20 +163,30 @@ def _compare_stopping_rules(treatment_wins, control_wins, both_successes, schedu
     )
     score_crossing = fixed_p <= alpha
     evidence_crossing = paired_log_e(treatment_cumulative, control_cumulative) >= -log(alpha)
+    # Exact two-sided sign test conditional on the number of discordant pairs.
+    # For a fair coin the equal or more extreme outcomes are both symmetric tails.
+    discordant = treatment_cumulative + control_cumulative
+    fewer_wins = np.minimum(treatment_cumulative, control_cumulative)
+    paired_p = np.minimum(1, 2 * binom.cdf(fewer_wins, discordant, 0.5))
+    paired_crossing = paired_p <= alpha
 
     return [
-        _summarize("fixed_horizon", "Fixed horizon", score_crossing[:, -1:], pad=len(schedule) - 1),
-        _summarize("naive_peeking", "Repeated fixed-z", np.logical_or.accumulate(score_crossing, 1)),
-        _summarize(
-            "anytime_valid", "Anytime-valid e-test", np.logical_or.accumulate(evidence_crossing, 1)
-        ),
+        _summarize("fixed_horizon", "Fixed horizon", score_crossing[:, -1:], schedule),
+        _summarize("naive_peeking", "Repeated fixed-z", score_crossing, schedule),
+        _summarize("anytime_valid", "Anytime-valid e-test", evidence_crossing, schedule),
+        _summarize("fixed_paired", "Planned exact paired sign", paired_crossing[:, -1:], schedule),
+        _summarize("paired_peeking", "Repeated exact paired sign", paired_crossing, schedule),
     ]
 
 
-def _summarize(method, label, rejected_by_look, *, pad=0):
-    replications = len(rejected_by_look)
-    rejections = int(rejected_by_look[:, -1].sum())
+def _summarize(method, label, crossings, schedule):
+    rejected_by_look = np.logical_or.accumulate(crossings, axis=1)
+    rejected = rejected_by_look[:, -1]
+    replications = len(rejected)
+    rejections = int(rejected.sum())
     interval = binomtest(rejections, replications).proportion_ci(0.95, method="wilson")
+    pad = len(schedule) - crossings.shape[1]
+    first_pair_counts = schedule[pad:][crossings[rejected].argmax(axis=1)]
     return {
         "method": method,
         "label": label,
@@ -153,4 +196,5 @@ def _summarize(method, label, rejected_by_look, *, pad=0):
         "ci_low": float(interval.low),
         "ci_high": float(interval.high),
         "rates_by_look": [None] * pad + rejected_by_look.mean(axis=0).tolist(),
+        "median_pairs_to_rejection": float(np.median(first_pair_counts)) if rejections else None,
     }

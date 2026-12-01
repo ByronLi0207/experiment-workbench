@@ -106,12 +106,18 @@ def test_cuped_pilot_and_welch_evaluation_match_r():
     assert result["analysis_n"] == 16
     assert result["pilot_n"] == 16
     adjusted = result["adjusted"]
+    assert adjusted["control_score"] == pytest.approx(.375)
+    assert adjusted["treatment_score"] == pytest.approx(.625)
+    assert "control_rate" not in adjusted
+    assert "treatment_rate" not in adjusted
     assert adjusted["effect"] == pytest.approx(.25)
     assert adjusted["standard_error"] == pytest.approx(.1767766952966369)
     assert adjusted["p_value"] == pytest.approx(.179151699178298)
     assert adjusted["ci_lower"] == pytest.approx(-.1291483028063286)
     assert adjusted["ci_upper"] == pytest.approx(.6291483028063286)
     assert result["variance_reduction"] == pytest.approx(.5333333333333333)
+    assert result["adjusted_variance"] == pytest.approx(.03125)
+    assert result["raw_variance"] == pytest.approx(.06696428571428571)
 
 
 def test_degenerate_cuped_retains_point_but_marks_inference_unavailable():
