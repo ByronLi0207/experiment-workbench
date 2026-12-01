@@ -17,6 +17,7 @@ from . import __version__
 from .sequential import sequential_test
 from .statistics import (
     InsufficientCupedSample,
+    UnstableCupedAdjustment,
     _count_summary,
     cuped_effect,
     fixed_effect,
@@ -25,7 +26,7 @@ from .statistics import (
     srm_test,
 )
 
-SEGMENT_DISCLOSURE_MINIMUM = 5
+OUTCOME_DISCLOSURE_MINIMUM = 5
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,11 @@ class AssignmentRows:
     treatment: np.ndarray
 
 
+@dataclass(frozen=True)
+class PairedRosterRows(AssignmentRows):
+    pair_order: np.ndarray
+
+
 def read_config(path: Path) -> ReportConfig:
     """Load an explicit analysis plan, rejecting unknown keys and duplicate names."""
     def unique_object(pairs: list) -> dict:
@@ -154,6 +160,37 @@ def load_assignment_csv(path: Path) -> tuple[AssignmentRows, str]:
     return AssignmentRows(np.asarray(unit_ids, dtype=str), np.asarray(assignments, dtype=np.int8)), hashlib.sha256(payload).hexdigest()
 
 
+def _pair_order(value: str, line: int) -> int:
+    try:
+        order = int(value)
+    except ValueError as error:
+        raise ValueError(f"CSV line {line} requires a positive integer pair_order") from error
+    if not 1 <= order <= np.iinfo(np.int64).max:
+        raise ValueError(f"CSV line {line} requires a positive integer pair_order")
+    return order
+
+
+def load_paired_roster_csv(path: Path) -> tuple[PairedRosterRows, str]:
+    """Read the predeclared unit ID, arm and order fields without any outcomes."""
+    payload, reader = _input_csv(path, {"unit_id", "arm", "pair_order"})
+    if "outcome" in reader.fieldnames:
+        raise ValueError("paired roster must exclude the outcome column")
+    seen_ids: set[str] = set()
+    unit_ids, treatments, pair_orders = [], [], []
+    for row in reader:
+        unit_id, treatment = _assignment_row(row, reader.line_num, seen_ids)
+        unit_ids.append(unit_id)
+        treatments.append(treatment)
+        pair_orders.append(_pair_order(row["pair_order"], reader.line_num))
+    if not unit_ids:
+        raise ValueError("paired roster must include at least one pair")
+    roster = PairedRosterRows(
+        np.asarray(unit_ids, dtype=str), np.asarray(treatments, dtype=np.int8),
+        np.asarray(pair_orders, dtype=np.int64),
+    )
+    return roster, hashlib.sha256(payload).hexdigest()
+
+
 def load_experiment_csv(path: Path) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
     payload, reader = _input_csv(path, {"unit_id", "arm", "outcome"})
@@ -188,13 +225,7 @@ def load_experiment_csv(path: Path) -> tuple[ExperimentRows, str]:
                 raise ValueError(f"CSV line {line} requires a segment of 1 to 100 characters")
             segments.append(segment)
         if "pair_order" in fields:
-            try:
-                pair_order = int(row["pair_order"])
-            except ValueError as error:
-                raise ValueError(f"CSV line {line} requires a positive integer pair_order") from error
-            if not 1 <= pair_order <= np.iinfo(np.int64).max:
-                raise ValueError(f"CSV line {line} requires a positive integer pair_order")
-            pair_orders.append(pair_order)
+            pair_orders.append(_pair_order(row["pair_order"], line))
     return (
         ExperimentRows(
             np.asarray(unit_ids, dtype=str),
@@ -208,20 +239,60 @@ def load_experiment_csv(path: Path) -> tuple[ExperimentRows, str]:
     )
 
 
-def _paired_outcomes(rows: ExperimentRows) -> tuple[np.ndarray, np.ndarray]:
-    if rows.pair_order is None:
+def _paired_indices(treatment: np.ndarray, pair_order: Optional[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    if pair_order is None:
         raise ValueError("randomized_pairs requires the CSV pair_order column")
-    control = rows.treatment == 0
-    treatment = rows.treatment == 1
-    c_order = np.argsort(rows.pair_order[control])
-    t_order = np.argsort(rows.pair_order[treatment])
-    c_pairs = rows.pair_order[control][c_order]
-    t_pairs = rows.pair_order[treatment][t_order]
-    if not len(c_pairs) or len(c_pairs) != len(t_pairs) or not np.array_equal(c_pairs, t_pairs):
+    if treatment.ndim != 1 or treatment.shape != pair_order.shape or not np.isin(treatment, (0, 1)).all():
+        raise ValueError("paired data needs one assignment and a pair order per unit")
+    control_index = np.flatnonzero(treatment == 0)
+    treatment_index = np.flatnonzero(treatment == 1)
+    control_index = control_index[np.argsort(pair_order[control_index])]
+    treatment_index = treatment_index[np.argsort(pair_order[treatment_index])]
+    c_pairs, t_pairs = pair_order[control_index], pair_order[treatment_index]
+    if len(c_pairs) != len(t_pairs) or not np.array_equal(c_pairs, t_pairs):
         raise ValueError("every observed pair_order must have one control and one treatment")
     if not np.array_equal(c_pairs, np.arange(1, len(c_pairs) + 1)):
         raise ValueError("pair_order must identify a complete consecutive prefix starting at 1")
-    return rows.outcome[control][c_order], rows.outcome[treatment][t_order]
+    return control_index, treatment_index
+
+
+def _paired_roster_audit(rows: ExperimentRows, roster: Optional[PairedRosterRows], n_pairs: int, audit: dict) -> dict:
+    audit.update(roster_pairs=None, reconciled_pairs=None, pending_pairs=None, order_mismatches=None)
+    if roster is None:
+        return audit
+    audit.update(scope="paired_roster", assigned_total=len(roster.unit_id), status="invalid")
+    if (
+        not len(roster.unit_id) or len(roster.unit_id) != len(roster.treatment)
+        or len(set(roster.unit_id)) != len(roster.unit_id)
+    ):
+        return audit
+    try:
+        c_index, _ = _paired_indices(roster.treatment, roster.pair_order)
+    except ValueError:
+        return audit
+    assigned = dict(zip(roster.unit_id, zip(roster.treatment, roster.pair_order)))
+    observed = dict(zip(rows.unit_id, zip(rows.treatment, rows.pair_order)))
+    expected = {unit for unit, (_, order) in assigned.items() if order <= n_pairs}
+    missing = expected - observed.keys()
+    missing_treatment = sum(int(assigned[unit][0]) for unit in missing)
+    unexpected = len(observed.keys() - assigned.keys())
+    matched = assigned.keys() & observed.keys()
+    arm_mismatches = sum(int(assigned[unit][0] != observed[unit][0]) for unit in matched)
+    order_mismatches = sum(int(assigned[unit][1] != observed[unit][1]) for unit in matched)
+    complete = len(observed) == 2 * n_pairs and not (missing or unexpected or arm_mismatches or order_mismatches)
+    audit.update(
+        status="complete" if complete else "inconsistent",
+        roster_pairs=len(c_index),
+        reconciled_pairs=n_pairs if complete else None,
+        pending_pairs=len(c_index) - n_pairs if complete else None,
+        missing_outcomes=len(missing),
+        missing_control=len(missing) - missing_treatment,
+        missing_treatment=missing_treatment,
+        unexpected_outcomes=unexpected,
+        arm_mismatches=arm_mismatches,
+        order_mismatches=order_mismatches,
+    )
+    return audit
 
 
 def _pilot_mask(unit_ids: np.ndarray, share: float) -> np.ndarray:
@@ -305,6 +376,37 @@ def _descriptive_primary(rows: ExperimentRows, alpha: float) -> dict:
     }
 
 
+def _outcome_cells(summary: dict) -> tuple[int, int, int, int]:
+    control, treatment = summary["successes_control"], summary["successes_treatment"]
+    return control, summary["n_control"] - control, treatment, summary["n_treatment"] - treatment
+
+
+def _mask_outcomes(summary: dict) -> None:
+    for key in (
+        "successes_control", "successes_treatment", "control_rate", "treatment_rate",
+        "control_score", "treatment_score", "effect", "standard_error", "ci_lower", "ci_upper",
+        "p_value", "degrees_of_freedom",
+    ):
+        if key in summary:
+            summary[key] = None
+
+
+def _release_primary(primary: dict, internal_pairs: bool) -> None:
+    primary["outcomes_suppressed"] = False
+    if internal_pairs:
+        return
+    cells = _outcome_cells(primary)
+    populated_cells = []
+    for index, arm in enumerate(("control", "treatment")):
+        if primary[f"n_{arm}"]:
+            populated_cells.extend(cells[2 * index : 2 * index + 2])
+        else:
+            primary[f"successes_{arm}"] = None
+    if populated_cells and min(populated_cells) < OUTCOME_DISCLOSURE_MINIMUM:
+        _mask_outcomes(primary)
+        primary["outcomes_suppressed"] = True
+
+
 def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dict, archival: bool) -> Optional[dict]:
     if audit["status"] == "inconsistent":
         return {
@@ -369,12 +471,33 @@ def _independent_decision(config: ReportConfig, primary: dict, archival: bool) -
     }
 
 
-def _paired_decision(sequence: dict) -> dict:
+def _paired_decision(sequence: Optional[dict], audit: dict) -> dict:
+    if sequence is None:
+        details = {
+            "unverified": "Supply the predeclared pair roster to reconcile IDs, assignments and order before interpreting sequential evidence.",
+            "invalid": "The roster needs consecutive pair orders with exactly one control and one treatment per pair.",
+            "inconsistent": "The outcome export does not match the completed prefix of the roster. Reconcile IDs, arms and order.",
+            "complete": "The roster has been validated. No completed pair has a mature outcome for both units.",
+        }
+        return {
+            "status": "Paired monitoring decision unavailable",
+            "detail": details[audit["status"]],
+            "tone": "hold",
+        }
+    if sequence["outcomes_suppressed"]:
+        return {
+            "status": "Paired evidence withheld",
+            "detail": "The shareable results withhold the monitoring decision and linked statistics because a paired outcome cell is small.",
+            "tone": "hold",
+        }
     crossing = sequence["first_crossing"]
-    if crossing is not None:
+    if sequence["crossed"]:
+        detail = "Evidence against the sharp no-effect null crossed the configured sequential threshold."
+        if crossing is not None:
+            detail = f"Evidence against the sharp no-effect null first crossed the threshold at {crossing:,} completed pairs."
         return {
             "status": "Sequential threshold crossed",
-            "detail": f"Evidence against the sharp no-effect null first crossed the threshold at {crossing:,} completed pairs.",
+            "detail": detail,
             "tone": "signal",
         }
     return {
@@ -382,6 +505,20 @@ def _paired_decision(sequence: dict) -> dict:
         "detail": "Follow the predeclared monitoring rule and review operational guardrails.",
         "tone": "neutral",
     }
+
+
+def _paired_summary(control: np.ndarray, treatment: np.ndarray, alpha: float, internal_trace: bool) -> dict:
+    paired_counts = np.bincount(2 * control + treatment, minlength=4)
+    if not internal_trace and paired_counts.min() < OUTCOME_DISCLOSURE_MINIMUM:
+        threshold = 1 / alpha
+        if not math.isfinite(threshold):
+            raise ValueError("alpha is too small to represent the sequential threshold")
+        return {
+            "alpha": alpha, "threshold": threshold, "n_pairs": len(control),
+            "looks": [], "first_crossing": None, "crossed": None,
+            "trace_included": False, "final": None, "outcomes_suppressed": True,
+        }
+    return {**sequential_test(control, treatment, alpha, include_trace=internal_trace), "outcomes_suppressed": False}
 
 
 def _cuped_result(rows: ExperimentRows, config: ReportConfig, held: bool) -> tuple[Optional[dict], dict]:
@@ -394,11 +531,33 @@ def _cuped_result(rows: ExperimentRows, config: ReportConfig, held: bool) -> tup
     pilot = _pilot_mask(rows.unit_id, config.pilot_share)
     try:
         cuped = cuped_effect(rows.outcome, rows.treatment, rows.covariate, pilot, alpha=config.alpha)
-    except InsufficientCupedSample as error:
+    except (InsufficientCupedSample, UnstableCupedAdjustment) as error:
         return None, {"status": "unavailable", "detail": str(error)}
+    pilot_counts = _count_summary(rows.outcome[pilot & (rows.treatment == 0)], rows.outcome[pilot & (rows.treatment == 1)])
+    sparse_holdout = cuped["holdout_status"] == "sparse_holdout"
+    sparse_pilot = min(_outcome_cells(pilot_counts)) < OUTCOME_DISCLOSURE_MINIMUM
+    cuped["outcomes_suppressed"] = sparse_holdout or sparse_pilot
+    if cuped["outcomes_suppressed"]:
+        for estimate in (cuped["raw"], cuped["adjusted"]):
+            _mask_outcomes(estimate)
+        for key in ("raw_variance", "adjusted_variance", "variance_reduction", "theta"):
+            cuped[key] = None
+    if sparse_holdout:
+        return cuped, {
+            "status": "descriptive_only",
+            "detail": "The evaluation cohort has a sparse arm-by-outcome cell. Nominal CUPED tests and intervals are unavailable. Shareable results also withhold linked outcome statistics.",
+        }
+    if sparse_pilot:
+        return cuped, {
+            "status": "withheld",
+            "detail": "Shareable results withhold linked CUPED statistics so a small pilot outcome cell cannot be recovered from full-cohort and evaluation results.",
+        }
     detail = "The pilot-fitted adjustment uses a disjoint evaluation cohort."
-    if cuped["adjusted"]["status"] == "zero_adjusted_variance":
-        detail = "The adjusted scores have zero within-arm variance. Only the adjusted point estimate is available."
+    if cuped["holdout_status"] == "zero_adjusted_variance":
+        return cuped, {
+            "status": "descriptive_only",
+            "detail": "The adjusted scores have zero within-arm variance. The adjusted point estimate is available without a test or interval.",
+        }
     return cuped, {"status": "available", "detail": detail}
 
 
@@ -408,16 +567,12 @@ def _segment_result(rows: ExperimentRows, config: ReportConfig) -> dict:
         min_per_arm=config.min_segment_arm, reference=config.segment_reference,
     )
 
-    def cells(row):
-        control, treatment = row["successes_control"], row["successes_treatment"]
-        return control, row["n_control"] - control, treatment, row["n_treatment"] - treatment
-
     suppressed, eligible = [], []
     for row in summary["effects"]:
-        group = suppressed if min(cells(row)) < SEGMENT_DISCLOSURE_MINIMUM else eligible
+        group = suppressed if min(_outcome_cells(row)) < OUTCOME_DISCLOSURE_MINIMUM else eligible
         group.append(row)
-    withheld_totals = [sum(cell) for cell in zip(*(cells(row) for row in suppressed))]
-    if suppressed and eligible and (len(suppressed) == 1 or min(withheld_totals) < SEGMENT_DISCLOSURE_MINIMUM):
+    withheld_totals = [sum(cell) for cell in zip(*(_outcome_cells(row) for row in suppressed))]
+    if suppressed and eligible and (len(suppressed) == 1 or min(withheld_totals) < OUTCOME_DISCLOSURE_MINIMUM):
         # Keep a withheld cell from being recoverable by subtracting published
         # groups from the primary totals. Choose the complement by group size.
         suppressed.append(min(eligible, key=lambda row: (row["n_control"] + row["n_treatment"], row["segment"])))
@@ -430,6 +585,7 @@ def _segment_result(rows: ExperimentRows, config: ReportConfig) -> dict:
     return {
         **summary,
         "reference": None if reference in hidden_labels else reference,
+        "reference_status": "suppressed" if reference in hidden_labels else summary["reference_status"],
         "effects": [row for row in summary["effects"] if row["segment"] not in hidden_labels],
         "interactions": visible_interactions,
         "suppressed_count": len(suppressed),
@@ -446,8 +602,10 @@ def analyze(
     treatment_label: str = "Treatment",
     archival: bool = False,
     assignments: Optional[AssignmentRows] = None,
+    paired_roster: Optional[PairedRosterRows] = None,
+    include_pair_trace: bool = False,
 ) -> dict:
-    """Apply the declared design, keeping paired and independent inference separate."""
+    """Apply the design and release shareable aggregates unless a private trace is requested."""
     paired = config.design == "randomized_pairs"
     if paired:
         if archival:
@@ -458,6 +616,8 @@ def analyze(
             raise ValueError("randomized_pairs does not support segment or covariate columns")
     elif rows.pair_order is not None:
         raise ValueError("pair_order requires the randomized_pairs design")
+    elif paired_roster is not None or include_pair_trace:
+        raise ValueError("paired_roster and include_pair_trace require the randomized_pairs design")
     elif config.segment_reference is not None and rows.segment is None:
         raise ValueError("segment_reference requires a segment column")
 
@@ -465,16 +625,14 @@ def analyze(
     primary = _descriptive_primary(rows, config.alpha)
     sequence, segments = None, None
     if paired:
-        control, treatment = _paired_outcomes(rows)
-        # Keep the report compact while checking every completed pair for crossing.
-        sequence = sequential_test(control, treatment, alpha=config.alpha)
-        trace = sequence["looks"]
-        if len(trace) > 100:
-            indices = set(np.linspace(0, len(trace) - 1, num=100, dtype=int).tolist())
-            if sequence["first_crossing"] is not None:
-                indices.add(sequence["first_crossing"] - 1)
-            sequence["looks"] = [trace[index] for index in sorted(indices)]
-        decision = _paired_decision(sequence)
+        c_index, t_index = _paired_indices(rows.treatment, rows.pair_order)
+        assignment_audit = _paired_roster_audit(rows, paired_roster, len(c_index), assignment_audit)
+        srm["scope"] = assignment_audit["scope"]
+        if assignment_audit["status"] == "complete" and len(c_index):
+            sequence = _paired_summary(rows.outcome[c_index], rows.outcome[t_index], config.alpha, include_pair_trace)
+        if assignment_audit["status"] == "inconsistent":
+            primary["effect"] = None
+        decision = _paired_decision(sequence, assignment_audit)
     else:
         decision = _independent_hold(config, primary, srm, assignment_audit, archival)
         if decision is None:
@@ -488,11 +646,12 @@ def analyze(
             if assignment_audit["status"] == "inconsistent":
                 primary["effect"] = None
     cuped, cuped_status = _cuped_result(rows, config, decision["tone"] == "hold")
+    _release_primary(primary, bool(sequence is not None and sequence["trace_included"]))
     public_config = asdict(config)
     if segments is None or segments["reference"] is None:
         public_config["segment_reference"] = None
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "software_version": __version__,
         "experiment": config.experiment,
         "metric": config.metric,
