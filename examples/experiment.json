@@ -1,0 +1,14 @@
+{
+  "experiment": "Checkout layout experiment",
+  "metric": "Seven-day purchase conversion",
+  "baseline_rate": 0.10,
+  "absolute_lift": 0.02,
+  "treatment_share": 0.5,
+  "target_power": 0.8,
+  "alpha": 0.05,
+  "srm_alpha": 0.01,
+  "planned_total": 8000,
+  "pilot_share": 0.20,
+  "min_segment_arm": 100,
+  "design": "independent"
+}

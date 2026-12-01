@@ -6,7 +6,6 @@ version: "0.1.0"
 date-released: 2026-12-01
 authors:
   - name: "{{AUTHOR}}"
-repository-code: "https://github.com/{{GITHUB_USER}}/experiment-workbench"
 license: MIT
 keywords:
   - controlled experiments

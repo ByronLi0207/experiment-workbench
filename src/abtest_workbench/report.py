@@ -1,0 +1,455 @@
+"""Render the same decision evidence as standalone HTML, PDF, and JSON."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+from html import escape
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Optional
+
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.ticker import PercentFormatter
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+INK = "#142735"
+MUTED = "#465b6b"
+TEAL = "#116866"
+ORANGE = "#af4e28"
+BLUE = "#3b5e98"
+PAPER = "#f3f7f6"
+BORDER = "#d3dfdd"
+
+METHOD_COLORS = {"fixed_horizon": BLUE, "naive_peeking": ORANGE, "anytime_valid": TEAL}
+METHOD_LABELS = {
+    "fixed_horizon": "Planned fixed z",
+    "naive_peeking": "Repeated fixed z",
+    "anytime_valid": "Anytime-valid e-test",
+}
+
+
+def _rate(value: Optional[float]) -> str:
+    return f"{value:.2%}" if value is not None else "Unavailable"
+
+
+def _delta(value: Optional[float], *, signed: bool = False) -> str:
+    if value is None:
+        return "Unavailable"
+    amount = f"{100 * value:+.2f}" if signed else f"{100 * value:.2f}"
+    return f"{amount} pp"
+
+
+def _prob(value: Optional[float]) -> str:
+    if value is None:
+        return "Unavailable"
+    return "<0.001" if value < 0.001 else f"{value:.3f}"
+
+
+def _interval(row: dict) -> str:
+    return f"{_delta(row.get('ci_lower'))} to {_delta(row.get('ci_upper'))}" if row.get("ci_lower") is not None else "Unavailable"
+
+
+def _write_chart(benchmark: dict, path: Path) -> None:
+    figure = Figure(figsize=(10.8, 3.85), dpi=170, facecolor=PAPER)
+    FigureCanvasAgg(figure)
+    axes = figure.subplots(1, 2, sharey=True)
+    high = max(
+        max(point for point in method["rates_by_look"] if point is not None)
+        for scenario in benchmark["scenarios"]
+        for method in scenario["results"]
+    )
+    horizon = benchmark["looks"][-1]
+    for axes_index, (axis, scenario) in enumerate(zip(axes, benchmark["scenarios"])):
+        axis.set_facecolor(PAPER)
+        axis.set_title(scenario["label"], loc="left", color=INK, fontsize=12, fontweight="bold", pad=12)
+        axis.axhline(benchmark["alpha"], color=MUTED, linestyle=(0, (3, 3)), linewidth=1.1)
+        for method in scenario["results"]:
+            color = METHOD_COLORS[method["method"]]
+            label = METHOD_LABELS[method["method"]]
+            if method["method"] == "fixed_horizon":
+                axis.scatter([horizon], [method["rate"]], color=color, s=40, zorder=4, label=label)
+            else:
+                axis.plot(benchmark["looks"], method["rates_by_look"], color=color, linewidth=2.4, label=label)
+                axis.scatter([horizon], [method["rate"]], color=color, s=20, zorder=4)
+        axis.set_xlim(0, horizon * 1.06)
+        axis.set_ylim(0, max(high * 1.16, benchmark["alpha"] * 1.4))
+        axis.set_xlabel("Completed pairs", color=MUTED, fontsize=10, labelpad=8)
+        axis.grid(axis="y", color=BORDER, linewidth=0.8)
+        axis.set_axisbelow(True)
+        axis.tick_params(colors=MUTED, labelsize=9, length=0, pad=5)
+        axis.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+        for spine in axis.spines.values():
+            spine.set_visible(False)
+        if axes_index == 0:
+            axis.set_ylabel("False-positive rate", color=MUTED, fontsize=10, labelpad=10)
+    handles, labels = axes[0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.52, 0.025),
+                  ncol=3, fontsize=9, frameon=False, labelcolor=INK)
+    figure.subplots_adjust(left=0.102, right=0.98, bottom=0.24, top=0.86, wspace=0.15)
+    figure.savefig(path, dpi=170, facecolor=PAPER, metadata={"Software": "Experiment Workbench"})
+
+
+def _observed_rows(result: dict) -> list[list[str]]:
+    observation = result["primary"]
+    return [
+        ["Arm", "Units", "Events", "Rate"],
+        [result["control_label"], f"{observation['n_control']:,}", f"{observation['successes_control']:,}", _rate(observation["control_rate"])],
+        [result["treatment_label"], f"{observation['n_treatment']:,}", f"{observation['successes_treatment']:,}", _rate(observation["treatment_rate"])],
+    ]
+
+
+def _segment_rows(result: dict) -> list[list[str]]:
+    segments = result.get("segments")
+    rows = [["Segment", "Control / treatment", "Lift", "Pointwise interval", "Holm p"]]
+    if segments is None:
+        return rows
+    for item in segments["effects"]:
+        rows.append([
+            str(item["segment"]),
+            f"{item['n_control']:,} / {item['n_treatment']:,}",
+            _delta(item.get("effect"), signed=True),
+            _interval(item),
+            _prob(item.get("p_holm")),
+        ])
+    return rows
+
+
+def _interaction_rows(result: dict) -> list[list[str]]:
+    rows = [["Segment vs reference", "Difference in lift", "Pointwise interval", "Holm p"]]
+    if result["segments"] is not None:
+        for item in result["segments"]["interactions"]:
+            rows.append([
+                str(item["segment"]), _delta(item.get("effect"), signed=True),
+                _interval(item), _prob(item.get("p_holm")),
+            ])
+    return rows
+
+
+def _benchmark_rows(benchmark: dict) -> list[list[str]]:
+    rows = [["Null scenario", "Decision rule", "False positives", "Rate", "95% Monte Carlo CI"]]
+    for scenario in benchmark["scenarios"]:
+        for method in scenario["results"]:
+            rows.append([
+                scenario["label"],
+                METHOD_LABELS[method["method"]],
+                f"{method['rejections']:,} / {method['replications']:,}",
+                _rate(method["rate"]),
+                f"{_rate(method['ci_low'])} to {_rate(method['ci_high'])}",
+            ])
+    return rows
+
+
+def _design_note(result: dict) -> str:
+    if result["archival"]:
+        return "Historical snapshot. The original file has no assignment chronology. Subgroup and CUPED analyses are retrospective."
+    if result["design"] == "randomized_pairs":
+        return "Requires one fair treatment assignment per preformed pair, independent orientations, and complete outcomes revealed in prespecified order."
+    return "Assumes independent randomized units, one mature outcome per unit, and a fixed sample plan recorded before inspecting outcomes."
+
+
+def _allocation_note(result: dict) -> str:
+    srm = result["srm"]
+    if srm["applicable"]:
+        status = "Flagged" if srm["flagged"] else "Clear at the configured threshold"
+        return (
+            f"{status}. Exact binomial p = {_prob(srm['p_value'])} at {_rate(srm['alpha'])}. "
+            f"Expected control / treatment counts: {srm['expected_control']:,.1f} / {srm['expected_treatment']:,.1f}."
+        )
+    return "Each pair has one control and one treatment. The application checks pairing and sequence completeness in place of a binomial allocation test."
+
+
+def _cuped_note(result: dict) -> str:
+    cuped = result["cuped"]
+    if cuped is None:
+        return "This run has no independent pilot adjustment."
+    raw = cuped["raw"]
+    adjusted = cuped["adjusted"]
+    reduction = cuped["variance_reduction"]
+    if reduction is None:
+        variance = "The change in estimated variance is unavailable."
+    else:
+        direction = "fell" if reduction >= 0 else "rose"
+        variance = f"Estimated sampling variance {direction} by {abs(reduction):.2%}."
+    if cuped["pilot_status"] != "ok":
+        variance += " The pilot covariate has no within-arm variation."
+    return (
+        f"Pilot {cuped['pilot_n']:,} units, evaluation {cuped['analysis_n']:,} units. "
+        f"On the same evaluation cohort, unadjusted lift {_delta(raw['effect'], signed=True)} "
+        f"and adjusted lift {_delta(adjusted['effect'], signed=True)} "
+        f"(interval {_interval(adjusted)}). {variance}"
+    )
+
+
+def _planning_note(result: dict) -> str:
+    plan = result["planning"]
+    note = (
+        f"With baseline {_rate(plan['baseline_rate'])}, minimum detectable lift {_delta(plan['absolute_lift'])}, "
+        f"and {_rate(plan['alpha'])} two-sided alpha, plan for {plan['total_sample']:,} total "
+        f"({plan['n_control']:,} control and {plan['n_treatment']:,} treatment) for "
+        f"{_rate(plan['target_power'])} target power."
+    )
+    if result["design"] == "randomized_pairs":
+        note += " This independent-arm calculation is a planning reference. Paired monitoring requires a design-specific power simulation."
+    return note
+
+
+def _benchmark_note(benchmark: dict) -> str:
+    return (
+        f"Two null scenarios, {benchmark['replications']:,} replications each, "
+        f"{len(benchmark['looks']):,} looks through {benchmark['pairs']:,} pairs. "
+        f"The dashed line marks the {_rate(benchmark['alpha'])} nominal threshold. "
+        "The historical replay freezes outcomes from the original control arm and reassigns labels "
+        "within artificial pairs. Its ordering is artificial."
+    )
+
+
+def _sequence_note(result: dict) -> str:
+    sequence = result["sequential"]
+    if sequence is None:
+        return "The report has no live sequential evidence. The benchmark illustrates a separately randomized monitoring design." if result["archival"] else "The independent-arm design uses its declared fixed horizon."
+    final = sequence["final"]
+    return (
+        f"{sequence['n_pairs']:,} completed pairs, {final['discordant_pairs']:,} discordant. "
+        f"Final log e-value {final['log_e']:.3f}, decision threshold {math.log(sequence['threshold']):.3f} on the log scale, "
+        f"and running anytime p-value {_prob(final['anytime_p'])}."
+    )
+
+
+def _source_note(result: dict) -> str:
+    return result["provenance"]["label"]
+
+
+def _html_table(rows: list[list[str]]) -> str:
+    header, *body = rows
+    rendered = "".join(f'<th scope="col">{escape(column)}</th>' for column in header)
+    entries = []
+    for row in body:
+        cells = f'<th scope="row">{escape(row[0])}</th>'
+        cells += "".join(f'<td>{escape(value)}</td>' for value in row[1:])
+        entries.append(f"<tr>{cells}</tr>")
+    return f'<div class="table-wrap"><table><thead><tr>{rendered}</tr></thead><tbody>{"".join(entries)}</tbody></table></div>'
+
+
+HTML_CSS = """
+:root { color-scheme:light; --ink:#142735; --muted:#465b6b; --teal:#116866; --paper:#f3f7f6; --line:#d3dfdd; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 system-ui,sans-serif; }
+main { max-width:1120px; margin:0 auto; padding:40px 24px 64px; }
+header { background:#142735; color:#fff; border-radius:20px; padding:36px 40px 40px; }
+header p { margin:0; color:#cbdddb; }
+header h1 { font-size:clamp(30px,5vw,58px); letter-spacing:-.045em; line-height:1.07; margin:12px 0; }
+.meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 20px; font-size:.82rem; }
+.section { background:#fff; border:1px solid var(--line); border-radius:16px; margin-top:18px; padding:25px 28px; }
+h2 { font-size:1.35rem; letter-spacing:-.025em; line-height:1.2; margin:0 0 12px; }
+h3 { font-size:1.04rem; margin:18px 0 8px; }
+p { margin:0 0 12px; }
+p:last-child { margin-bottom:0; }
+.decision { border-left:5px solid var(--teal); }
+.decision.hold { border-left-color:#af4e28; }
+.decision h2 { color:var(--teal); }
+.decision.hold h2 { color:#8f351b; }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(178px,1fr)); gap:10px; margin:18px 0; }
+.stat { padding:13px 15px; border-radius:10px; background:var(--paper); }
+.stat span { display:block; color:var(--muted); font-size:.83rem; }
+.stat strong { display:block; font-size:clamp(19px,2.8vw,25px); line-height:1.25; margin-top:3px; }
+.table-wrap { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th,td { border-bottom:1px solid var(--line); padding:9px 12px; text-align:right; overflow-wrap:anywhere; }
+th:first-child { text-align:left; }
+thead th { color:var(--muted); font-weight:600; font-size:.82rem; background:var(--paper); }
+tbody th { font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }
+figcaption,.note,footer { color:var(--muted); font-size:.9rem; }
+figure { margin:12px 0 18px; }
+img { display:block; width:100%; height:auto; border-radius:10px; }
+figcaption { margin-top:8px; }
+a { color:var(--teal); text-underline-offset:.15em; }
+footer { padding:24px 4px 0; overflow-wrap:anywhere; }
+@media (max-width:690px) {
+  main { padding:14px 12px 40px; } header { padding:26px 20px; }
+  .grid { grid-template-columns:1fr; } .grid .section + .section { margin-top:0; }
+  .section { padding:20px 16px; } th,td { padding:8px; }
+}
+@media print { main { padding:0; } header,.stat,thead th { print-color-adjust:exact; } .section { break-inside:avoid; } }
+"""
+
+
+def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
+    primary = result["primary"]
+    decision = result["decision"]
+    stats = (
+        ("Treatment lift", _delta(primary["effect"], signed=True)),
+        (f"{100 * (1 - result['alpha']):g}% fixed-sample interval", _interval(primary)),
+        ("Fixed-sample p-value", _prob(primary.get("p_value"))),
+    )
+    if result["sequential"] is not None:
+        final = result["sequential"]["final"]
+        stats = (
+            ("Observed treatment lift", _delta(primary["effect"], signed=True)),
+            ("Completed pairs", f"{result['sequential']['n_pairs']:,}"),
+            ("Anytime p-value", _prob(final["anytime_p"])),
+        )
+    cards = "".join(f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>' for label, value in stats)
+    segments = ""
+    if result["segments"] is not None:
+        reference = result["segments"]["reference"]
+        segments = (
+            '<section class="section"><h2>Did lift vary by segment?</h2>'
+            '<p>Within-segment tests and lift-vs-reference interaction tests use separate Holm adjustments. '
+            'The lift intervals are unadjusted. Small or sparse cells can make a test unavailable. Treat these comparisons as exploratory.</p>'
+            + _html_table(_segment_rows(result))
+        )
+        if len(_interaction_rows(result)) > 1:
+            segments += f"<h3>Interaction contrasts against {escape(str(reference))}</h3>" + _html_table(_interaction_rows(result))
+        segments += "</section>"
+
+    benchmark = ""
+    if chart is not None:
+        encoded = base64.b64encode(chart.read_bytes()).decode("ascii")
+        benchmark = (
+            '<section class="section"><h2>What happens when teams keep peeking?</h2>'
+            '<figure><img alt="Cumulative false-positive rates by monitoring rule in two null scenarios" '
+            f'src="data:image/png;base64,{encoded}"><figcaption>{escape(_benchmark_note(result["benchmark"]))}</figcaption></figure>'
+            + _html_table(_benchmark_rows(result["benchmark"])) + "</section>"
+        )
+    elif result["sequential"] is not None:
+        points = [["Completed pairs", "Discordant pairs", "Log e-value", "Anytime p"]]
+        points.extend(
+            [f"{item['pairs']:,}", f"{item['discordant_pairs']:,}", f"{item['log_e']:.3f}", _prob(item["anytime_p"])]
+            for item in result["sequential"]["looks"]
+        )
+        benchmark = ('<section class="section"><h2>Monitoring trace</h2>'
+                     '<p>The report samples long traces and always preserves the first threshold crossing.</p>'
+                     + _html_table(points) + "</section>")
+
+    source = result["provenance"]
+    source_html = escape(_source_note(result))
+    if "url" in source:
+        source_html = f'<a href="{escape(source["url"], quote=True)}">{source_html}</a>'
+    path.write_text(
+        f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(result["experiment"])} | Experiment Workbench</title><style>{HTML_CSS}</style></head>
+<body><main>
+<header><div class="meta"><p>Experiment Workbench</p><p>{"Historical experiment" if result["archival"] else "Experiment decision report"}</p></div>
+<h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p></header>
+<section class="section decision {escape(decision["tone"])}"><h2>{escape(decision["status"])}</h2><p>{escape(decision["detail"])}</p>
+<div class="stats">{cards}</div>{_html_table(_observed_rows(result))}</section>
+<div class="grid"><section class="section"><h2>Can we trust the allocation?</h2><p>{escape(_allocation_note(result))}</p></section>
+<section class="section"><h2>Did adjustment increase precision?</h2><p>{escape(_cuped_note(result))}</p></section></div>
+{segments}
+{benchmark}
+<div class="grid"><section class="section"><h2>Can we stop early?</h2><p>{escape(_sequence_note(result))}</p></section>
+<section class="section"><h2>How many units for the next test?</h2><p>{escape(_planning_note(result))}</p></section></div>
+<footer><p>{escape(_design_note(result))}</p><p>Source: {source_html} · Workbench v{escape(result["software_version"])}</p></footer>
+</main></body></html>
+""", encoding="utf-8",
+    )
+
+
+def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
+    from reportlab.lib.pagesizes import letter
+
+    title = result["experiment"]
+    doc = SimpleDocTemplate(str(path), pagesize=letter, topMargin=43, bottomMargin=42, leftMargin=47,
+                            rightMargin=47, title=f"{title} - executive summary", author="{{AUTHOR}}", invariant=1)
+    width = letter[0] - 94
+    styles = {
+        "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=29, leading=32, textColor=INK, spaceAfter=9),
+        "deck": ParagraphStyle("deck", fontName="Helvetica", fontSize=11, leading=15, textColor=MUTED, spaceAfter=17),
+        "section": ParagraphStyle("section", fontName="Helvetica-Bold", fontSize=14, leading=17, textColor=INK, spaceBefore=11, spaceAfter=6),
+        "body": ParagraphStyle("body", fontName="Helvetica", fontSize=10, leading=14, textColor=INK, spaceAfter=7),
+        "small": ParagraphStyle("small", fontName="Helvetica", fontSize=8.5, leading=11.5, textColor=MUTED, spaceAfter=5),
+        "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, leading=11, textColor=INK),
+        "card": ParagraphStyle("card", fontName="Helvetica-Bold", fontSize=14, leading=18, textColor=TEAL, alignment=TA_CENTER),
+    }
+
+    def paragraph(value: str, style: str = "body") -> Paragraph:
+        return Paragraph(escape(value), styles[style])
+
+    def table(rows: list[list[str]], proportions: tuple[float, ...]) -> Table:
+        contents = [[paragraph(value, "cell") for value in row] for row in rows]
+        widget = Table(contents, colWidths=[width * x for x in proportions], hAlign="LEFT")
+        widget.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(PAPER)),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.HexColor(BORDER)),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        return widget
+
+    def frame(canvas, document) -> None:
+        canvas.setFillColor(colors.HexColor(TEAL))
+        canvas.rect(0, letter[1] - 6, letter[0], 6, fill=1, stroke=0)
+        canvas.setStrokeColor(colors.HexColor(BORDER))
+        canvas.line(47, 33, letter[0] - 47, 33)
+        canvas.setFillColor(colors.HexColor(MUTED))
+        canvas.setFont("Helvetica", 8)
+        canvas.drawString(47, 20, "EXPERIMENT WORKBENCH / EXECUTIVE SUMMARY")
+        canvas.drawRightString(letter[0] - 47, 20, f"{document.page:02d}")
+
+    primary = result["primary"]
+    story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
+    decision = result["decision"]
+    story.extend([paragraph(decision["status"], "section"), paragraph(decision["detail"])])
+    card = Table([[paragraph(_delta(primary["effect"], signed=True), "card"),
+                   paragraph(_interval(primary), "card"),
+                   paragraph(_prob(primary.get("p_value")), "card")],
+                  [paragraph("Observed treatment lift", "small"),
+                   paragraph(f"{100 * (1 - result['alpha']):g}% fixed-sample interval", "small"),
+                   paragraph("Fixed-sample p-value", "small")]], colWidths=[width / 3] * 3)
+    card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
+                              ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
+                              ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    if result["sequential"] is None:
+        story += [Spacer(1, 7), card, Spacer(1, 11)]
+    story += [table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
+    story += [paragraph("Allocation integrity", "section"), paragraph(_allocation_note(result))]
+    story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
+    rows = _segment_rows(result)
+    if len(rows) > 1:
+        story += [paragraph("Exploratory segment effects", "section")]
+        display = [[row[0][:38] + ("..." if len(row[0]) > 38 else ""), *row[1:]] for row in rows[:5]]
+        story += [table(display, (0.25, 0.22, 0.12, 0.29, 0.12)), Spacer(1, 5)]
+        story += [paragraph("Holm adjustment covers the within-segment family. The HTML report includes all segment and interaction contrasts.", "small")]
+    story += [paragraph(_design_note(result), "small"), PageBreak()]
+    story += [paragraph("Monitoring and next test", "title")]
+    if chart is not None:
+        benchmark = result["benchmark"]
+        story += [paragraph("False alarms under repeated monitoring", "section"),
+                  paragraph(_benchmark_note(benchmark), "small"),
+                  Image(str(chart), width=width, height=width * 3.85 / 10.8),
+                  Spacer(1, 6), table(_benchmark_rows(benchmark), (0.245, 0.235, 0.16, 0.12, 0.24))]
+    else:
+        story += [paragraph("Stopping rule", "section"), paragraph(_sequence_note(result))]
+    story += [paragraph("Sample-size planning", "section"), paragraph(_planning_note(result))]
+    if result["archival"]:
+        story += [paragraph("Decision scope", "section")]
+        story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]
+    story += [paragraph(f"Source: {_source_note(result)}", "small")]
+    doc.build(story, onFirstPage=frame, onLaterPages=frame)
+
+
+def write_reports(result: dict, output: Path) -> None:
+    """Write the complete report bundle. JSON carries unrounded numeric results."""
+    payload = json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".report-", dir=output) as temporary:
+        stage = Path(temporary)
+        chart = None
+        if result.get("benchmark") is not None:
+            chart = stage / "false-positive-rates.png"
+            _write_chart(result["benchmark"], chart)
+        write_html(result, stage / "index.html", chart)
+        write_pdf(result, stage / "executive-summary.pdf", chart)
+        (stage / "results.json").write_text(payload, encoding="utf-8")
+        for artifact in stage.iterdir():
+            artifact.replace(output / artifact.name)
