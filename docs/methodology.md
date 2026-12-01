@@ -42,13 +42,15 @@ Planning inputs are assumptions and can be varied to assess sensitivity.
 
 The sample ratio mismatch (SRM) diagnostic compares the observed treatment
 count with the binomial distribution implied by the declared treatment share
-and total assigned units. Its two-sided exact p-value uses probability ordering.
+and the number of units screened. Its two-sided exact p-value uses probability ordering.
 The report also exposes the Pearson statistic as an allocation discrepancy
 summary. This screen is calibrated for independent assignment with a fixed
 probability. Use assigned-unit counts before any outcome filtering and
-investigate flags before interpreting effects. In the archival example it screens
-the retained two-arm split against nominal balance. Matched-pair integrity uses
-one control and one treatment per completed pair as a design invariant.
+investigate flags before interpreting effects. The optional independent-design
+assignment ledger supplies those counts and audits missing outcomes, unexpected
+IDs and arm mismatches. Without it, the check covers only the outcome export.
+The archival example screens the retained two-arm split against nominal balance.
+Matched-pair integrity requires one control and one treatment per completed pair.
 [Fabijan et al. (2019)](https://doi.org/10.1145/3292500.3330722)
 [R `binom.test`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/binom.test.html)
 
@@ -56,8 +58,11 @@ The raw independent-arm analysis uses the two-sided pooled score test without
 continuity correction. Its risk-difference interval uses Newcombe's method 10,
 which combines Wilson score limits for the individual arm proportions. The
 interval and test come from different constructions, so decisions near the
-threshold can differ. The report withholds the standard decision if an arm has
-fewer than five observed events or fewer than five observed non-events.
+threshold can differ. The report withholds fixed-sample inference when the export
+misses the declared horizon, the allocation or ledger audit flags a problem,
+or any arm has fewer than five observed events or non-events. An available
+risk difference may still be shown descriptively. The archival analysis is
+retrospective.
 [R `prop.test`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/prop.test.html)
 [Newcombe (1998)](https://pubmed.ncbi.nlm.nih.gov/9595617/)
 
@@ -78,7 +83,9 @@ held-out units, reporting $1-\widehat{\mathrm{Var}}(\hat\Delta_{\rm adjusted})/
 \widehat{\mathrm{Var}}(\hat\Delta_{\rm raw})$. Negative values indicate a higher
 estimated variance after adjustment. The pilot consumes units, so a reduction
 on that held-out cohort can coexist with lower precision than the full-cohort
-raw analysis. The fixed-horizon raw analysis remains primary in this package.
+raw analysis. An undersized pilot leaves CUPED unavailable without interrupting
+the primary report. Numeric output exposes both variance estimates and labels
+adjusted arm means as scores. The fixed-horizon raw analysis remains primary.
 [Deng et al. (2013)](https://doi.org/10.1145/2433396.2433413)
 [SciPy `ttest_ind`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ttest_ind.html)
 
@@ -98,6 +105,12 @@ the reference interactions. Sparse groups remain in their family's count via
 an internal p-value of one. Displayed intervals are pointwise. The familywise
 protection is per family and assumes valid individual p-values. Segment effects
 and interactions are exploratory in the retrospective Hillstrom example.
+Shareable reports omit the labels and estimates of segments with fewer than
+five observations in any arm-by-outcome cell. Where necessary, complementary
+rows are omitted so that aggregate totals cannot isolate a single suppressed
+segment or a small pooled cell. Related contrasts are withheld, and the Holm
+family remains complete. Check the original export and labels before sharing
+reports externally.
 [Holm (1979)](https://www.jstor.org/stable/4615733)
 
 ## Anytime-valid paired e-test
@@ -131,17 +144,19 @@ confidence sequence for the effect size is required.
 [Howard et al. (2020), Lemma 1](https://doi.org/10.1214/18-PS321)
 [Johari et al. (2022)](https://doi.org/10.1287/opre.2021.2135)
 
-## False-positive benchmark
+## Monitoring benchmark
 
-Every replica uses the same schedule for all three policies. The fixed-horizon
-policy checks the two-sided pooled score p-value at the final planned look.
-Repeated fixed-z checks that same p-value at every scheduled look and counts
-the first crossing of $\alpha$. The paired e-test checks $E\ge1/\alpha$ at the
-same scheduled looks and counts its first crossing. The familiar pooled score
-comparator assumes independent arm observations and its null calibration is
-approximate. In a real paired analysis, a design-aware fixed-horizon comparator
-can use the exact discordance test. In the paired report mode, the e-test can
-evaluate each completed pair, while the benchmark uses the common coarser grid.
+Every replica uses the same schedule for five policies. At a planned horizon,
+each fixed-sample policy checks a single two-sided p-value. The exact paired
+policy uses a binomial sign test on discordant pairs, also known as the exact
+McNemar test. At each scheduled look with $d$ discordant pairs and $w$ treatment
+wins, the null model is $W\sim\operatorname{Binomial}(d, 1/2)$. The pooled-score
+policy instead assumes independent arms and has approximate calibration.
+The repeated policies compare the corresponding fixed-sample p-values to the
+same unadjusted threshold at every look. The e-test checks $E\ge1/\alpha$ on the
+same grid. Paired report mode can evaluate the e-test at every completed pair.
+[Fay and Lumbard (2021)](https://pmc.ncbi.nlm.nih.gov/articles/PMC9447366/)
+[statsmodels exact McNemar test](https://www.statsmodels.org/stable/generated/statsmodels.stats.contingency_tables.mcnemar.html)
 
 The simulation generates two independent Bernoulli outcomes of the same risk
 in each pair. The replay uses a fixed random sample of observed no-email
@@ -155,10 +170,17 @@ separate retrospective analysis.
 [Original Hillstrom challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html)
 [Rosenbaum and Silber (2009), section 2.2](https://pmc.ncbi.nlm.nih.gov/articles/PMC3416023/)
 
-The report gives rejection counts, rates and pointwise 95% Wilson intervals for
-the final Monte Carlo rates. These intervals quantify finite-replication noise.
-Methods share replicas, so comparing the intervals alone does not test a
-difference between methods. The experiment-level error guarantee for the paired
-e-test follows from the martingale argument. The two benchmark scenarios
-illustrate its behavior under the chosen baseline, horizons and look schedule.
+The alternative simulation uses independent Bernoulli outcomes at the
+configured baseline and shifted treatment rate. The default is 10% control and
+12% treatment, with 20 scheduled looks through 2,000 pairs. Power in this
+simulation means rejection by the horizon. Median time to detection is reported
+in pairs among detecting runs, which can be different subsets across rules.
+Repeated unadjusted policies report rejection at an inflated null error rate,
+so their alternative rates do not compare power at equal error control.
+
+The report gives counts, rates and pointwise 95% Wilson intervals for the final
+Monte Carlo rates. The intervals quantify finite-replication noise. Methods
+share replicas, so interval overlap alone does not test a difference between
+methods. The error guarantee for the e-test follows from the martingale.
+Simulation results describe the chosen risks, horizon and look schedule.
 [Wilson (1927)](https://doi.org/10.1080/01621459.1927.10502953)

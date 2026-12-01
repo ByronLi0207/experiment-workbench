@@ -15,8 +15,26 @@ CJK = re.compile(
     r"\u3400-\u9fff\uac00-\ud7ff\uf900-\ufaff\uff66-\uff9f"
     r"\U0001b000-\U0001b16f\U00020000-\U000323af]"
 )
-PERSONAL_PATH = re.compile("/" + "Users" + "/" + r"[^\s<>]+|[A-Za-z]:\\Users\\[^\s<>]+")
+PERSONAL_PATH = re.compile(
+    r"(?<![\w/])/(?:(?:Users|home)/[^\s<>\"']+|root/[^\s<>\"']*)"
+    r"|(?<![\w\\])[A-Za-z]:\\{1,2}Users\\{1,2}[^\s<>\"']+",
+)
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+CREDENTIAL = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r"|gh[pousr]_[A-Za-z0-9_]{36,}"
+    r"|github_pat_[A-Za-z0-9_]{50,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{12,}"
+    r"|xapp-[A-Za-z0-9-]{20,}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|sk-(?:(?:proj|svcacct|admin)-)?[A-Za-z0-9_-]{32,}"
+    r"|AIza[A-Za-z0-9_-]{35}"
+    r"|hf_[A-Za-z0-9]{30,}"
+    r"|npm_[A-Za-z0-9]{36,}"
+    r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+    r")(?![A-Za-z0-9_])"
+)
 
 
 def scan_content(path: Path) -> str:
@@ -52,7 +70,9 @@ def main() -> int:
         if not directory.is_dir():
             parser.error(f"directory does not exist: {directory}")
         paths.update(path.resolve() for path in directory.rglob("*") if path.is_file())
-    counts = {"CJK": 0, "Personal paths": 0, "Email addresses": 0, "Personal identifiers": 0}
+    counts = dict.fromkeys(
+        ("CJK", "Personal paths", "Email addresses", "Personal identifiers", "Credential signatures"), 0
+    )
     for path in sorted(paths):
         if not path.is_file():
             continue
@@ -64,7 +84,10 @@ def main() -> int:
             "Personal paths": len(PERSONAL_PATH.findall(text)),
             "Email addresses": len(EMAIL.findall(text)),
             "Personal identifiers": sum(lower.count(name.casefold()) for name in args.name),
+            "Credential signatures": len(CREDENTIAL.findall(text)),
         }
+        if CREDENTIAL.search(label) or EMAIL.search(label) or PERSONAL_PATH.search(label):
+            label = "[redacted filename]"
         for category, count in matches.items():
             counts[category] += count
             if count:
