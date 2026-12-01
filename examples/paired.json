@@ -1,0 +1,9 @@
+{
+  "experiment": "Randomized pairs checkout experiment",
+  "metric": "Seven-day purchase conversion",
+  "baseline_rate": 0.10,
+  "absolute_lift": 0.02,
+  "treatment_share": 0.5,
+  "alpha": 0.05,
+  "design": "randomized_pairs"
+}
