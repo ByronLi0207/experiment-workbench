@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "experiment-workbench"
+version = "0.1.0"
+description = "Reproducible binary A/B experiment analysis and decision reports."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [{ name = "{{AUTHOR}}" }]
+dependencies = [
+    "matplotlib>=3.8,<4",
+    "numpy>=1.26,<3",
+    "reportlab>=4.2,<5",
+    "scipy>=1.11,<2",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+
+[project.scripts]
+abtest-workbench = "abtest_workbench.cli:main"
+
+[dependency-groups]
+dev = [
+    "pypdf>=5.4,<7",
+    "pytest>=8.3,<9",
+    "statsmodels>=0.14.4,<0.15",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/abtest_workbench"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
