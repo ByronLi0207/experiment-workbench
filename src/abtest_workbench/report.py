@@ -234,7 +234,7 @@ def _html_table(rows: list[list[str]]) -> str:
         cells = f'<th scope="row">{escape(row[0])}</th>'
         cells += "".join(f'<td>{escape(value)}</td>' for value in row[1:])
         entries.append(f"<tr>{cells}</tr>")
-    return f'<div class="table-wrap"><table><thead><tr>{rendered}</tr></thead><tbody>{"".join(entries)}</tbody></table></div>'
+    return f'<div class="table-wrap" tabindex="0"><table><thead><tr>{rendered}</tr></thead><tbody>{"".join(entries)}</tbody></table></div>'
 
 
 HTML_CSS = """
@@ -261,7 +261,9 @@ p:last-child { margin-bottom:0; }
 .stat strong { display:block; font-size:clamp(19px,2.8vw,25px); line-height:1.25; margin-top:3px; }
 .table-wrap { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
-th,td { border-bottom:1px solid var(--line); padding:9px 12px; text-align:right; overflow-wrap:anywhere; }
+th,td { border-bottom:1px solid var(--line); padding:9px 12px; text-align:right; }
+td { white-space:nowrap; }
+tbody th { overflow-wrap:anywhere; }
 th:first-child { text-align:left; }
 thead th { color:var(--muted); font-weight:600; font-size:.82rem; background:var(--paper); }
 tbody th { font-weight:600; }
@@ -269,6 +271,9 @@ tbody th { font-weight:600; }
 figcaption,.note,footer { color:var(--muted); font-size:.9rem; }
 figure { margin:12px 0 18px; }
 img { display:block; width:100%; height:auto; border-radius:10px; }
+.chart-wrap { overflow-x:auto; }
+.scroll-cue { display:none; color:var(--muted); font-size:.82rem; margin-top:5px; }
+.table-wrap:focus-visible,.chart-wrap:focus-visible { outline:2px solid var(--teal); outline-offset:2px; }
 figcaption { margin-top:8px; }
 a { color:var(--teal); text-underline-offset:.15em; }
 footer { padding:24px 4px 0; overflow-wrap:anywhere; }
@@ -276,6 +281,8 @@ footer { padding:24px 4px 0; overflow-wrap:anywhere; }
   main { padding:14px 12px 40px; } header { padding:26px 20px; }
   .grid { grid-template-columns:1fr; } .grid .section + .section { margin-top:0; }
   .section { padding:20px 16px; } th,td { padding:8px; }
+  .table-wrap table { min-width:330px; }
+  .chart-wrap img { min-width:610px; } .scroll-cue { display:block; }
 }
 @media print { main { padding:0; } header,.stat,thead th { print-color-adjust:exact; } .section { break-inside:avoid; } }
 """
@@ -315,8 +322,11 @@ def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
         encoded = base64.b64encode(chart.read_bytes()).decode("ascii")
         benchmark = (
             '<section class="section"><h2>What happens when teams keep peeking?</h2>'
-            '<figure><img alt="Cumulative false-positive rates by monitoring rule in two null scenarios" '
-            f'src="data:image/png;base64,{encoded}"><figcaption>{escape(_benchmark_note(result["benchmark"]))}</figcaption></figure>'
+            '<figure><div class="chart-wrap" tabindex="0">'
+            '<img alt="Cumulative false-positive rates by monitoring rule in two null scenarios" '
+            f'src="data:image/png;base64,{encoded}"></div>'
+            '<p class="scroll-cue">Scroll horizontally to see the full chart and table.</p>'
+            f'<figcaption>{escape(_benchmark_note(result["benchmark"]))}</figcaption></figure>'
             + _html_table(_benchmark_rows(result["benchmark"])) + "</section>"
         )
     elif result["sequential"] is not None:
@@ -434,7 +444,13 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
     if result["archival"]:
         story += [paragraph("Decision scope", "section")]
         story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]
-    story += [paragraph(f"Source: {_source_note(result)}", "small")]
+    source = result["provenance"]
+    if "url" in source:
+        label = escape(_source_note(result))
+        url = escape(source["url"], quote=True)
+        story += [Paragraph(f'Source: <link href="{url}" color="{TEAL}">{label}</link>', styles["small"])]
+    else:
+        story += [paragraph(f"Source: {_source_note(result)}", "small")]
     doc.build(story, onFirstPage=frame, onLaterPages=frame)
 
 
