@@ -23,17 +23,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    demo = commands.add_parser("demo", help="reproduce the Hillstrom analysis and two null benchmarks")
+    demo = commands.add_parser("demo", help="reproduce the Hillstrom analysis and monitoring benchmarks")
     demo.add_argument("--output", type=Path, default=Path("output/demo"), help="report bundle directory")
     demo.add_argument("--cache", type=Path, default=Path(".cache"), help="directory for the pinned publisher CSV")
     demo.add_argument("--offline", action="store_true", help="require an existing verified publisher CSV")
-    demo.add_argument("--replications", type=int, default=4000, help="null replications per scenario (default 4000)")
-    demo.add_argument("--seed", type=int, default=20261201, help="seed for the null benchmark")
+    demo.add_argument("--replications", type=int, default=4000, help="replications per scenario (default 4000)")
+    demo.add_argument("--seed", type=int, default=20261201, help="seed for the benchmark")
 
     custom = commands.add_parser("analyze", help="analyze a CSV against a declared analysis plan")
     custom.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV")
     custom.add_argument("--config", type=Path, required=True, help="JSON analysis plan")
-    custom.add_argument("--output", type=Path, required=True, help="report bundle directory")
+    custom.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger for independent mode")
+    custom.add_argument("--output", type=Path, required=True, help="fresh report bundle directory")
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
     plan.add_argument("--baseline", type=float, required=True)
@@ -102,16 +103,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else:
             config = read_config(args.config)
             rows, digest = load_experiment_csv(args.input)
-            result = analyze(rows, config, provenance={"label": "User-supplied experiment export", "sha256": digest})
+            provenance = {"label": "User-supplied experiment export", "sha256": digest}
+            assignments = None
+            if args.assignments is not None:
+                from .analysis import load_assignment_csv
+
+                assignments, provenance["assignment_sha256"] = load_assignment_csv(args.assignments)
+            result = analyze(rows, config, provenance=provenance, assignments=assignments)
 
         from .report import write_reports
 
         write_reports(result, args.output)
-        primary = result["primary"]
-        print(f"{result['decision']['status']}: {100 * primary['effect']:+.2f} pp observed lift")
+        effect = result["primary"]["effect"]
+        lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
+        print(f"{result['decision']['status']}: {lift}")
         print(f"Reports: {args.output / 'index.html'}, {args.output / 'executive-summary.pdf'}, {args.output / 'results.json'}")
         if "benchmark" in result:
-            print(f"Null benchmark: {result['benchmark']['replications']:,} replications per scenario")
+            print(f"Monitoring benchmark: {result['benchmark']['replications']:,} replications per scenario")
         return 0
     except (OSError, ValueError, csv.Error) as error:
         print(f"abtest-workbench: {error}", file=sys.stderr)

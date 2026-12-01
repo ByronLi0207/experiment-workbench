@@ -2,7 +2,9 @@
 
 import csv
 import json
+from pathlib import Path
 
+import pytest
 from pypdf import PdfReader
 
 from abtest_workbench.cli import main
@@ -30,9 +32,9 @@ def export(tmp_path, rows, columns=("unit_id", "arm", "outcome")):
     return path
 
 
-def run(tmp_path, data, config):
-    output = tmp_path / "report"
-    code = main(["analyze", "--input", str(data), "--config", str(config), "--output", str(output)])
+def run(tmp_path, data, config, *, name="report", extra=()):
+    output = tmp_path / name
+    code = main(["analyze", "--input", str(data), "--config", str(config), "--output", str(output), *extra])
     return code, output
 
 
@@ -69,7 +71,7 @@ def test_missing_horizon_and_srm_gate(tmp_path):
     assert results_at(output)["decision"]["status"] == "Hold for assignment audit"
 
     balanced = rows[:50] + rows[-50:]
-    code, output = run(tmp_path, export(tmp_path, balanced), config_for(tmp_path))
+    code, output = run(tmp_path, export(tmp_path, balanced), config_for(tmp_path), name="balanced")
     assert code == 0
     assert results_at(output)["decision"]["status"] == "Fixed-horizon decision unavailable"
 
@@ -97,3 +99,114 @@ def test_duplicate_units_rejected_before_writing_reports(tmp_path, capsys):
     assert code == 2
     assert "duplicate unit_id" in capsys.readouterr().err
     assert not output.exists()
+
+
+def test_horizon_hold_has_no_nominal_inference_in_any_format(tmp_path):
+    rows = [(f"c{index}", "control", int(index < 20)) for index in range(200)]
+    rows += [(f"t{index}", "treatment", int(index < 60)) for index in range(200)]
+    code, output = run(tmp_path, export(tmp_path, rows), config_for(tmp_path, planned_total=500))
+    assert code == 0
+    assert results_at(output)["primary"]["p_value"] is None
+    assert results_at(output)["primary"]["ci_lower"] is None
+    html = (output / "index.html").read_text()
+    first_page = PdfReader(output / "executive-summary.pdf").pages[0].extract_text()
+    for rendered in (html, first_page):
+        assert "Fixed-sample p-value" not in rendered
+        assert "Observed lift (descriptive)" in rendered
+
+
+def test_existing_bundle_is_unchanged_after_reused_path(tmp_path, capsys):
+    existing = tmp_path / "report"
+    existing.mkdir()
+    chart = existing / "false-positive-rates.png"
+    chart.write_bytes(b"existing benchmark")
+    rows = [(f"c{index}", "control", index % 2) for index in range(12)]
+    rows += [(f"t{index}", "treatment", index % 2) for index in range(12)]
+    code, _ = run(tmp_path, export(tmp_path, rows), config_for(tmp_path, planned_total=24))
+    assert code == 2
+    assert "fresh directory" in capsys.readouterr().err
+    assert {path.name for path in existing.iterdir()} == {chart.name}
+    assert chart.read_bytes() == b"existing benchmark"
+
+
+def test_render_failure_leaves_no_partial_bundle(tmp_path, monkeypatch):
+    from abtest_workbench import report
+
+    def fail_render(*args):
+        raise OSError("test rendering failure")
+
+    monkeypatch.setattr(report, "write_pdf", fail_render)
+    rows = [(f"c{index}", "control", index % 2) for index in range(12)]
+    rows += [(f"t{index}", "treatment", index % 2) for index in range(12)]
+    code, output = run(tmp_path, export(tmp_path, rows), config_for(tmp_path, planned_total=24))
+    assert code == 2
+    assert not output.exists()
+
+
+def test_one_arm_export_and_assignment_ledger_are_actionable(tmp_path, capsys):
+    data = export(tmp_path, [(f"c{index}", "control", index % 2) for index in range(12)])
+    ledger = tmp_path / "assignments.csv"
+    ledger.write_text(
+        "unit_id,arm\n"
+        + "".join(f"c{index},control\nt{index},treatment\n" for index in range(12)),
+        encoding="utf-8",
+    )
+    code, output = run(
+        tmp_path, data, config_for(tmp_path, planned_total=24), extra=("--assignments", str(ledger)),
+    )
+    assert code == 0
+    assert "observed lift unavailable" in capsys.readouterr().out
+    result = results_at(output)
+    assert result["assignment_audit"]["missing_treatment"] == 12
+    assert result["primary"]["effect"] is None and result["primary"]["p_value"] is None
+    html = (output / "index.html").read_text()
+    assert "Assignment ledger" in html
+    assert "12 missing outcomes" in html
+
+
+def test_sparse_planning_warning_is_visible(tmp_path):
+    rows = [(f"c{index}", "control", index % 2) for index in range(12)]
+    rows += [(f"t{index}", "treatment", index % 2) for index in range(12)]
+    config = config_for(tmp_path, planned_total=24, baseline_rate=0.0001, absolute_lift=0.2)
+    code, output = run(tmp_path, export(tmp_path, rows), config)
+    assert code == 0
+    assert results_at(output)["planning"]["min_expected_cell"] < 5
+    html = (output / "index.html").read_text()
+    pdf = PdfReader(output / "executive-summary.pdf").pages[1].extract_text()
+    for rendered in (html, pdf):
+        assert "Smallest expected arm-by-outcome cell" in rendered
+        assert "Sparse planning cells" in rendered
+
+
+def test_shareable_bundle_omits_suppressed_segment_reference(tmp_path):
+    rows = []
+    for label, per_arm, events in (("Sparse label", 12, 2), ("Secondary", 25, 10), ("Broad", 50, 20)):
+        for arm in ("control", "treatment"):
+            rows.extend((f"unit-{len(rows)}", arm, int(index < events), label) for index in range(per_arm))
+    data = export(tmp_path, rows, ("unit_id", "arm", "outcome", "segment"))
+    config = config_for(tmp_path, planned_total=len(rows), segment_reference="Sparse label", min_segment_arm=5)
+    code, output = run(tmp_path, data, config)
+    assert code == 0
+    html = (output / "index.html").read_text()
+    numeric = (output / "results.json").read_text()
+    pdf = "\n".join(page.extract_text() for page in PdfReader(output / "executive-summary.pdf").pages)
+    for rendered in (html, numeric, pdf):
+        assert "Sparse label" not in rendered
+        assert "Secondary" not in rendered
+        assert "Broad" in rendered
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_scope"),
+    [("experiment", "assignment_ledger"), ("paired", "paired_prefix")],
+)
+def test_checked_in_examples_run_offline(tmp_path, name, expected_scope):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    extra = ("--assignments", str(examples / "experiment-assignments.csv")) if name == "experiment" else ()
+    code, output = run(tmp_path, examples / f"{name}.csv", examples / f"{name}.json", extra=extra)
+    assert code == 0
+    result = results_at(output)
+    assert result["assignment_audit"]["scope"] == expected_scope
+    assert result["decision"]["tone"] != "hold"
+    assert (output / "index.html").is_file()
+    assert len(PdfReader(output / "executive-summary.pdf").pages) == 2

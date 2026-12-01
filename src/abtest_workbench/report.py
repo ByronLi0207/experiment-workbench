@@ -27,10 +27,12 @@ BLUE = "#3b5e98"
 PAPER = "#f3f7f6"
 BORDER = "#d3dfdd"
 
-METHOD_COLORS = {"fixed_horizon": BLUE, "naive_peeking": ORANGE, "anytime_valid": TEAL}
+METHOD_COLORS = {"fixed_paired": BLUE, "paired_peeking": ORANGE, "anytime_valid": TEAL}
 METHOD_LABELS = {
-    "fixed_horizon": "Planned fixed z",
-    "naive_peeking": "Repeated fixed z",
+    "fixed_horizon": "Planned pooled z",
+    "naive_peeking": "Repeated pooled z",
+    "fixed_paired": "Planned exact paired",
+    "paired_peeking": "Repeated exact paired",
     "anytime_valid": "Anytime-valid e-test",
 }
 
@@ -64,16 +66,18 @@ def _write_chart(benchmark: dict, path: Path) -> None:
         max(point for point in method["rates_by_look"] if point is not None)
         for scenario in benchmark["scenarios"]
         for method in scenario["results"]
+        if method["method"] in METHOD_COLORS
     )
     horizon = benchmark["looks"][-1]
     for axes_index, (axis, scenario) in enumerate(zip(axes, benchmark["scenarios"])):
         axis.set_facecolor(PAPER)
         axis.set_title(scenario["label"], loc="left", color=INK, fontsize=12, fontweight="bold", pad=12)
         axis.axhline(benchmark["alpha"], color=MUTED, linestyle=(0, (3, 3)), linewidth=1.1)
-        for method in scenario["results"]:
-            color = METHOD_COLORS[method["method"]]
-            label = METHOD_LABELS[method["method"]]
-            if method["method"] == "fixed_horizon":
+        methods = {method["method"]: method for method in scenario["results"]}
+        for method_id, color in METHOD_COLORS.items():
+            method = methods[method_id]
+            label = METHOD_LABELS[method_id]
+            if method_id == "fixed_paired":
                 axis.scatter([horizon], [method["rate"]], color=color, s=40, zorder=4, label=label)
             else:
                 axis.plot(benchmark["looks"], method["rates_by_look"], color=color, linewidth=2.4, label=label)
@@ -99,7 +103,7 @@ def _write_chart(benchmark: dict, path: Path) -> None:
 def _observed_rows(result: dict) -> list[list[str]]:
     observation = result["primary"]
     return [
-        ["Arm", "Units", "Events", "Rate"],
+        ["Arm", "Observed units", "Events", "Observed rate"],
         [result["control_label"], f"{observation['n_control']:,}", f"{observation['successes_control']:,}", _rate(observation["control_rate"])],
         [result["treatment_label"], f"{observation['n_treatment']:,}", f"{observation['successes_treatment']:,}", _rate(observation["treatment_rate"])],
     ]
@@ -146,6 +150,54 @@ def _benchmark_rows(benchmark: dict) -> list[list[str]]:
     return rows
 
 
+def _detection_rows(benchmark: dict) -> list[list[str]]:
+    rows = [["Decision rule", "Detections", "Power", "95% Monte Carlo CI", "Median pairs at detection"]]
+    for method in benchmark["alternative"]["results"]:
+        median = method["median_pairs_to_rejection"]
+        rows.append([
+            METHOD_LABELS[method["method"]],
+            f"{method['rejections']:,} / {method['replications']:,}",
+            _rate(method["rate"]),
+            f"{_rate(method['ci_low'])} to {_rate(method['ci_high'])}",
+            f"{median:,g}" if median is not None else "Unavailable",
+        ])
+    return rows
+
+
+def _benchmark_summary(benchmark: dict) -> list[list[str]]:
+    simulation, replay = [{r["method"]: r for r in scenario["results"]} for scenario in benchmark["scenarios"]]
+    detection = {r["method"]: r for r in benchmark["alternative"]["results"]}
+    rows = [["Decision rule", "Simulated false alarms", "Replay false alarms", "Simulated power", "Median pairs at detection"]]
+    for method in METHOD_COLORS:
+        median = detection[method]["median_pairs_to_rejection"]
+        rows.append([
+            METHOD_LABELS[method],
+            _rate(simulation[method]["rate"]), _rate(replay[method]["rate"]), _rate(detection[method]["rate"]),
+            f"{median:,g}" if median is not None else "Unavailable",
+        ])
+    return rows
+
+
+def _evidence_cards(result: dict) -> list[tuple[str, str]]:
+    primary = result["primary"]
+    lift = _delta(primary["effect"], signed=True)
+    sequence = result["sequential"]
+    if sequence is not None:
+        return [
+            ("Observed lift (descriptive)", lift),
+            ("Completed pairs", f"{sequence['n_pairs']:,}"),
+            ("Anytime p-value", _prob(sequence["final"]["anytime_p"])),
+        ]
+    if primary["p_value"] is None:
+        label = "Observed lift (descriptive)" if primary["effect"] is not None else "Effect estimate"
+        return [(label, lift), ("Fixed-sample inference", "Withheld")]
+    return [
+        ("Observed treatment lift", lift),
+        (f"{100 * (1 - result['alpha']):g}% fixed-sample interval", _interval(primary)),
+        ("Fixed-sample p-value", _prob(primary["p_value"])),
+    ]
+
+
 def _design_note(result: dict) -> str:
     if result["archival"]:
         return "Historical snapshot. The original file has no assignment chronology. Subgroup and CUPED analyses are retrospective."
@@ -156,19 +208,35 @@ def _design_note(result: dict) -> str:
 
 def _allocation_note(result: dict) -> str:
     srm = result["srm"]
+    audit = result["assignment_audit"]
+    scope = audit["scope"]
+    if scope == "paired_prefix":
+        return "Each completed pair has one control and one treatment. The report checks the completed prefix of pairs."
+    if scope == "assignment_ledger":
+        assigned = f"Assignment ledger covers {audit['assigned_total']:,} units."
+        if audit["missing_outcomes"] or audit["unexpected_outcomes"] or audit["arm_mismatches"]:
+            assigned += (
+                f" {audit['missing_outcomes']:,} missing outcomes "
+                f"(control {audit['missing_control']:,}, treatment {audit['missing_treatment']:,}), "
+                f"{audit['unexpected_outcomes']:,} unexpected IDs and {audit['arm_mismatches']:,} arm mismatches."
+            )
+    elif scope == "archival_contrast":
+        assigned = "Allocation screen covers only the retained archival contrast."
+    else:
+        assigned = "Allocation screen uses the outcome export only. The full assignment cohort is unverified."
     if srm["applicable"]:
         status = "Flagged" if srm["flagged"] else "Clear at the configured threshold"
         return (
-            f"{status}. Exact binomial p = {_prob(srm['p_value'])} at {_rate(srm['alpha'])}. "
-            f"Expected control / treatment counts: {srm['expected_control']:,.1f} / {srm['expected_treatment']:,.1f}."
+            f"{assigned} {status}. Exact binomial SRM p = {_prob(srm['p_value'])} at {_rate(srm['alpha'])}. "
+            f"Audit counted {srm['n_control']:,} control and {srm['n_treatment']:,} treatment units."
         )
-    return "Each pair has one control and one treatment. The application checks pairing and sequence completeness in place of a binomial allocation test."
+    return f"{assigned} The binomial SRM check is unavailable."
 
 
 def _cuped_note(result: dict) -> str:
     cuped = result["cuped"]
     if cuped is None:
-        return "This run has no independent pilot adjustment."
+        return result["cuped_status"]["detail"]
     raw = cuped["raw"]
     adjusted = cuped["adjusted"]
     reduction = cuped["variance_reduction"]
@@ -195,6 +263,9 @@ def _planning_note(result: dict) -> str:
         f"({plan['n_control']:,} control and {plan['n_treatment']:,} treatment) for "
         f"{_rate(plan['target_power'])} target power."
     )
+    note += f" Smallest expected arm-by-outcome cell: {plan['min_expected_cell']:.3g}."
+    if plan["sparse"]:
+        note += " Sparse planning cells make the normal approximation unreliable. Consider exact or simulation-based planning."
     if result["design"] == "randomized_pairs":
         note += " This independent-arm calculation is a planning reference. Paired monitoring requires a design-specific power simulation."
     return note
@@ -206,8 +277,25 @@ def _benchmark_note(benchmark: dict) -> str:
         f"{len(benchmark['looks']):,} looks through {benchmark['pairs']:,} pairs. "
         f"The dashed line marks the {_rate(benchmark['alpha'])} nominal threshold. "
         "The historical replay freezes outcomes from the original control arm and reassigns labels "
-        "within artificial pairs. Its ordering is artificial."
+        "within artificial pairs. The chart shows paired methods. The pooled z comparator assumes independent arm observations."
     )
+
+
+def _alternative_note(benchmark: dict) -> str:
+    alternative = benchmark["alternative"]
+    return (
+        f"The alternative simulation uses independent Bernoulli outcomes within each pair "
+        f"with {_rate(alternative['baseline'])} control and {_rate(alternative['treatment_rate'])} treatment rates. "
+        "Power is rejection by the horizon. Median detection time counts completed pairs among detecting runs only. "
+        "Repeated unadjusted tests can inflate false alarms."
+    )
+
+
+def _segment_note(result: dict) -> str:
+    segments = result["segments"]
+    if segments["suppressed_count"]:
+        return "Some segment rows and related contrasts were withheld to limit disclosure."
+    return ""
 
 
 def _sequence_note(result: dict) -> str:
@@ -290,36 +378,32 @@ footer { padding:24px 4px 0; overflow-wrap:anywhere; }
 
 
 def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
-    primary = result["primary"]
     decision = result["decision"]
-    stats = (
-        ("Treatment lift", _delta(primary["effect"], signed=True)),
-        (f"{100 * (1 - result['alpha']):g}% fixed-sample interval", _interval(primary)),
-        ("Fixed-sample p-value", _prob(primary.get("p_value"))),
+    cards = "".join(
+        f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
+        for label, value in _evidence_cards(result)
     )
-    if result["sequential"] is not None:
-        final = result["sequential"]["final"]
-        stats = (
-            ("Observed treatment lift", _delta(primary["effect"], signed=True)),
-            ("Completed pairs", f"{result['sequential']['n_pairs']:,}"),
-            ("Anytime p-value", _prob(final["anytime_p"])),
-        )
-    cards = "".join(f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>' for label, value in stats)
     segments = ""
     if result["segments"] is not None:
         reference = result["segments"]["reference"]
-        segments = (
-            '<section class="section"><h2>Did lift vary by segment?</h2>'
-            '<p>Within-segment tests and lift-vs-reference interaction tests use separate Holm adjustments. '
-            'The lift intervals are unadjusted. Small or sparse cells can make a test unavailable. Treat these comparisons as exploratory.</p>'
-            + _html_table(_segment_rows(result))
-        )
-        if len(_interaction_rows(result)) > 1:
-            segments += f"<h3>Interaction contrasts against {escape(str(reference))}</h3>" + _html_table(_interaction_rows(result))
+        segments = '<section class="section"><h2>Did lift vary by segment?</h2>'
+        rows = _segment_rows(result)
+        if len(rows) > 1:
+            segments += (
+                '<p>Within-segment tests and lift-vs-reference interaction tests use separate Holm adjustments. '
+                'The lift intervals are unadjusted. Treat these comparisons as exploratory.</p>' + _html_table(rows)
+            )
+        interactions = _interaction_rows(result)
+        if len(interactions) > 1:
+            segments += f"<h3>Interaction contrasts against {escape(str(reference))}</h3>" + _html_table(interactions)
+        note = _segment_note(result)
+        if note:
+            segments += f'<p class="note">{escape(note)}</p>'
         segments += "</section>"
 
     benchmark = ""
     if chart is not None:
+        data = result["benchmark"]
         encoded = base64.b64encode(chart.read_bytes()).decode("ascii")
         benchmark = (
             '<section class="section"><h2>What happens when teams keep peeking?</h2>'
@@ -327,8 +411,11 @@ def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
             '<img alt="Cumulative false-positive rates by monitoring rule in two null scenarios" '
             f'src="data:image/png;base64,{encoded}"></div>'
             '<p class="scroll-cue">Scroll horizontally to see the full chart and table.</p>'
-            f'<figcaption>{escape(_benchmark_note(result["benchmark"]))}</figcaption></figure>'
-            + _html_table(_benchmark_rows(result["benchmark"])) + "</section>"
+            f'<figcaption>{escape(_benchmark_note(data))}</figcaption></figure>'
+            + _html_table(_benchmark_rows(data))
+            + '<h3>How often did the rules detect a simulated lift?</h3>'
+            + f'<p>{escape(_alternative_note(data))}</p>'
+            + _html_table(_detection_rows(data)) + "</section>"
         )
     elif result["sequential"] is not None:
         points = [["Completed pairs", "Discordant pairs", "Log e-value", "Anytime p"]]
@@ -408,30 +495,28 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
         canvas.drawString(47, 20, "EXPERIMENT WORKBENCH / EXECUTIVE SUMMARY")
         canvas.drawRightString(letter[0] - 47, 20, f"{document.page:02d}")
 
-    primary = result["primary"]
     story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
     decision = result["decision"]
     story.extend([paragraph(decision["status"], "section"), paragraph(decision["detail"])])
-    card = Table([[paragraph(_delta(primary["effect"], signed=True), "card"),
-                   paragraph(_interval(primary), "card"),
-                   paragraph(_prob(primary.get("p_value")), "card")],
-                  [paragraph("Observed treatment lift", "card_label"),
-                   paragraph(f"{100 * (1 - result['alpha']):g}% fixed-sample interval", "card_label"),
-                   paragraph("Fixed-sample p-value", "card_label")]], colWidths=[width / 3] * 3)
+    cards = _evidence_cards(result)
+    card = Table([[paragraph(value, "card") for _, value in cards],
+                  [paragraph(label, "card_label") for label, _ in cards]], colWidths=[width / len(cards)] * len(cards))
     card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
                               ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    if result["sequential"] is None:
-        story += [Spacer(1, 7), card, Spacer(1, 11)]
-    story += [table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
+    story += [Spacer(1, 7), card, Spacer(1, 11), table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
     story += [paragraph("Allocation integrity", "section"), paragraph(_allocation_note(result))]
     story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
     rows = _segment_rows(result)
-    if len(rows) > 1:
+    if result["segments"] is not None:
         story += [paragraph("Exploratory segment effects", "section")]
-        display = [[row[0][:38] + ("..." if len(row[0]) > 38 else ""), *row[1:]] for row in rows[:5]]
-        story += [table(display, (0.25, 0.22, 0.12, 0.29, 0.12)), Spacer(1, 5)]
-        story += [paragraph("Holm adjustment covers the within-segment family. The HTML report includes all segment and interaction contrasts.", "small")]
+        if len(rows) > 1:
+            display = [[row[0][:38] + ("..." if len(row[0]) > 38 else ""), *row[1:]] for row in rows[:5]]
+            story += [table(display, (0.25, 0.22, 0.12, 0.29, 0.12)), Spacer(1, 5)]
+            story += [paragraph("Holm adjustment covers the within-segment family. The HTML report has the complete shareable results.", "small")]
+        note = _segment_note(result)
+        if note:
+            story += [paragraph(note, "small")]
     story += [paragraph(_design_note(result), "small"), PageBreak()]
     story += [paragraph("Monitoring and next test", "title")]
     if chart is not None:
@@ -439,7 +524,9 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
         story += [paragraph("False alarms under repeated monitoring", "section"),
                   paragraph(_benchmark_note(benchmark), "small"),
                   Image(str(chart), width=width, height=width * 3.85 / 10.8),
-                  Spacer(1, 6), table(_benchmark_rows(benchmark), (0.245, 0.235, 0.16, 0.12, 0.24))]
+                  Spacer(1, 6), table(_benchmark_summary(benchmark), (0.25, 0.18, 0.17, 0.17, 0.23)),
+                  Spacer(1, 6), paragraph(_alternative_note(benchmark), "small"),
+                  paragraph("The HTML report includes Monte Carlo intervals and the pooled z comparison.", "small")]
     else:
         story += [paragraph("Stopping rule", "section"), paragraph(_sequence_note(result))]
     story += [paragraph("Sample-size planning", "section"), paragraph(_planning_note(result))]
@@ -457,11 +544,17 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
 
 
 def write_reports(result: dict, output: Path) -> None:
-    """Write the complete report bundle. JSON carries unrounded numeric results."""
+    """Publish a fully rendered bundle into a fresh directory on the same filesystem."""
+    def destination_exists() -> bool:
+        return output.exists() or output.is_symlink()
+
+    if destination_exists():
+        raise ValueError("report output must be a fresh directory that does not exist")
     payload = json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".report-", dir=output) as temporary:
-        stage = Path(temporary)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".report-", dir=output.parent) as temporary:
+        stage = Path(temporary) / "bundle"
+        stage.mkdir()
         chart = None
         if result.get("benchmark") is not None:
             chart = stage / "false-positive-rates.png"
@@ -469,5 +562,9 @@ def write_reports(result: dict, output: Path) -> None:
         write_html(result, stage / "index.html", chart)
         write_pdf(result, stage / "executive-summary.pdf", chart)
         (stage / "results.json").write_text(payload, encoding="utf-8")
-        for artifact in stage.iterdir():
-            artifact.replace(output / artifact.name)
+        try:
+            stage.rename(output)
+        except OSError as error:
+            if destination_exists():
+                raise ValueError("report output must be a fresh directory that does not exist") from error
+            raise

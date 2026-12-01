@@ -1,5 +1,5 @@
 {
-  "experiment": "Randomized pairs checkout experiment",
+  "experiment": "Synthetic randomized pairs checkout experiment",
   "metric": "Seven-day purchase conversion",
   "baseline_rate": 0.10,
   "absolute_lift": 0.02,
