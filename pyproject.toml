@@ -9,7 +9,7 @@ description = "Reproducible binary A/B experiment analysis and decision reports.
 readme = "README.md"
 requires-python = ">=3.9"
 license = { file = "LICENSE" }
-authors = [{ name = "{{AUTHOR}}" }]
+authors = [{ name = "ByronLi0207" }]
 dependencies = [
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",

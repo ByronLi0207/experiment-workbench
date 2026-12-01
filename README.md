@@ -139,9 +139,9 @@ wheel. Run `sh scripts/refresh-demo.sh` to refresh the four historical demo outp
 Numerical tests include R and statsmodels references, a published Hillstrom
 comparison, and exhaustive enumeration for short sequential paths.
 
-Cite `{{AUTHOR}}` (2026), *Experiment Workbench*, version 0.2.0, using
+Cite `ByronLi0207` (2026), *Experiment Workbench*, version 0.2.0, using
 [CITATION.cff](CITATION.cff). Cite the original MineThatData study when using
-its results. The project slug is `{{GITHUB_USER}}/upwork-abtest`.
+its results. The project slug is `ByronLi0207/upwork-abtest`.
 
 ## Development note
 
