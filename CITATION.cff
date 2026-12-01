@@ -5,7 +5,7 @@ title: "Experiment Workbench"
 version: "0.2.0"
 date-released: 2026-12-01
 authors:
-  - name: "{{AUTHOR}}"
+  - name: "ByronLi0207"
 license: MIT
 keywords:
   - controlled experiments

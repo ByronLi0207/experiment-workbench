@@ -551,7 +551,7 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
 
     title = result["experiment"]
     doc = SimpleDocTemplate(str(path), pagesize=letter, topMargin=43, bottomMargin=42, leftMargin=47,
-                            rightMargin=47, title=f"{title} - executive summary", author="{{AUTHOR}}", invariant=1)
+                            rightMargin=47, title=f"{title} - executive summary", author="ByronLi0207", invariant=1)
     width = letter[0] - 94
     styles = {
         "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=29, leading=32, textColor=INK, spaceAfter=9),
