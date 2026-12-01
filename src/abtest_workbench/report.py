@@ -282,6 +282,7 @@ footer { padding:24px 4px 0; overflow-wrap:anywhere; }
   .grid { grid-template-columns:1fr; } .grid .section + .section { margin-top:0; }
   .section { padding:20px 16px; } th,td { padding:8px; }
   .table-wrap table { min-width:330px; }
+  .table-wrap tbody th { min-width:110px; overflow-wrap:normal; }
   .chart-wrap img { min-width:610px; } .scroll-cue { display:block; }
 }
 @media print { main { padding:0; } header,.stat,thead th { print-color-adjust:exact; } .section { break-inside:avoid; } }
@@ -379,6 +380,7 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
         "small": ParagraphStyle("small", fontName="Helvetica", fontSize=8.5, leading=11.5, textColor=MUTED, spaceAfter=5),
         "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, leading=11, textColor=INK),
         "card": ParagraphStyle("card", fontName="Helvetica-Bold", fontSize=14, leading=18, textColor=TEAL, alignment=TA_CENTER),
+        "card_label": ParagraphStyle("card_label", fontName="Helvetica", fontSize=8.5, leading=11, textColor=MUTED, alignment=TA_CENTER),
     }
 
     def paragraph(value: str, style: str = "body") -> Paragraph:
@@ -413,9 +415,9 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
     card = Table([[paragraph(_delta(primary["effect"], signed=True), "card"),
                    paragraph(_interval(primary), "card"),
                    paragraph(_prob(primary.get("p_value")), "card")],
-                  [paragraph("Observed treatment lift", "small"),
-                   paragraph(f"{100 * (1 - result['alpha']):g}% fixed-sample interval", "small"),
-                   paragraph("Fixed-sample p-value", "small")]], colWidths=[width / 3] * 3)
+                  [paragraph("Observed treatment lift", "card_label"),
+                   paragraph(f"{100 * (1 - result['alpha']):g}% fixed-sample interval", "card_label"),
+                   paragraph("Fixed-sample p-value", "card_label")]], colWidths=[width / 3] * 3)
     card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
                               ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
