@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 - 2026-12-01
+
+- Reconcile paired outcome prefixes against a predeclared roster before
+  issuing a stopping signal. Share aggregate results by default and reserve
+  ordered evidence and its chart for internal reports.
+- Withhold nominal CUPED uncertainty for sparse held-out outcomes, suppress
+  small aggregate cells in shareable bundles, and retain within-segment
+  estimates when the configured reference is absent. Report JSON uses schema 3.
+- Add an equal-spend exact paired comparator and compare detection across
+  simulated lifts of one, two, and four percentage points.
+- Install the built wheel in CI, exercise both synthetic CLI examples, and
+  check regenerated demo reports against the committed assets. Add a rendered
+  report preview and synthetic monitoring chart.
+
 ## Review round 1 - 2026-12-01
 
 - Run allocation and assignment-ledger checks before inference. Retain an

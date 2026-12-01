@@ -12,10 +12,12 @@ outcomes for the analyzed units and no interference across units.
 Use the independent design for fixed-horizon inference on independently
 assigned units. Use the randomized-pairs design when each pair was formed before
 assignment and an independent fair coin chose which member received treatment.
-The paired export must supply the predeclared order and the complete prefix of
-matured pairs. Plot and report descriptive effects while monitoring the paired
-test. Clustering, interference, outcome-dependent filtering, adaptive assignment
-probabilities and multiple primary metrics require additional design work.
+Reconcile the complete prefix of matured pairs with a roster frozen before
+outcomes were inspected. The audit checks unit IDs, arms and order against the
+roster. Its digest identifies the supplied roster. Randomization and timing
+records establish whether the roster was genuinely predeclared. Clustering,
+interference, outcome-dependent filtering, adaptive assignment probabilities
+and multiple primary metrics require additional design work.
 
 ## Power and sample size
 
@@ -84,8 +86,10 @@ held-out units, reporting $1-\widehat{\mathrm{Var}}(\hat\Delta_{\rm adjusted})/
 estimated variance after adjustment. The pilot consumes units, so a reduction
 on that held-out cohort can coexist with lower precision than the full-cohort
 raw analysis. An undersized pilot leaves CUPED unavailable without interrupting
-the primary report. Numeric output exposes both variance estimates and labels
-adjusted arm means as scores. The fixed-horizon raw analysis remains primary.
+the primary report. Sparse holdout cells also withhold nominal tests and
+intervals. When disclosure permits, numeric output exposes both variance
+estimates and labels adjusted arm means as scores. The fixed-horizon raw
+analysis remains primary.
 [Deng et al. (2013)](https://doi.org/10.1145/2433396.2433413)
 [SciPy `ttest_ind`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.ttest_ind.html)
 
@@ -108,9 +112,10 @@ and interactions are exploratory in the retrospective Hillstrom example.
 Shareable reports omit the labels and estimates of segments with fewer than
 five observations in any arm-by-outcome cell. Where necessary, complementary
 rows are omitted so that aggregate totals cannot isolate a single suppressed
-segment or a small pooled cell. Related contrasts are withheld, and the Holm
-family remains complete. Check the original export and labels before sharing
-reports externally.
+segment or a small pooled cell. Shareable reports also suppress sparse overall
+outcomes and their derived statistics. Related contrasts are withheld, and the
+Holm family remains complete. A reference absent from the export leaves the
+within-segment family available and the reference contrasts unavailable.
 [Holm (1979)](https://www.jstor.org/stable/4615733)
 
 ## Anytime-valid paired e-test
@@ -139,14 +144,16 @@ inequality bounds the probability that it ever reaches $1/\alpha$ by $\alpha$.
 The associated anytime p-value is the inverse running maximum of $E$, capped
 at one. The threshold tests for evidence of a difference and is unsigned.
 The cumulative raw difference provides descriptive direction. Validity requires
-the specified pair design and time order. Use a separate method when a
-confidence sequence for the effect size is required.
+the specified pair design and time order. Shareable reports omit exact first
+crossing and pair-level traces, and can withhold aggregate evidence when any
+paired outcome cell is small. The internal trace exposes ordered outcome evidence.
+Use a separate method when a confidence sequence for the effect size is required.
 [Howard et al. (2020), Lemma 1](https://doi.org/10.1214/18-PS321)
 [Johari et al. (2022)](https://doi.org/10.1287/opre.2021.2135)
 
 ## Monitoring benchmark
 
-Every replica uses the same schedule for five policies. At a planned horizon,
+Every replica uses the same schedule for six policies. At a planned horizon,
 each fixed-sample policy checks a single two-sided p-value. The exact paired
 policy uses a binomial sign test on discordant pairs, also known as the exact
 McNemar test. At each scheduled look with $d$ discordant pairs and $w$ treatment
@@ -157,6 +164,16 @@ same unadjusted threshold at every look. The e-test checks $E\ge1/\alpha$ on the
 same grid. Paired report mode can evaluate the e-test at every completed pair.
 [Fay and Lumbard (2021)](https://pmc.ncbi.nlm.nih.gov/articles/PMC9447366/)
 [statsmodels exact McNemar test](https://www.statsmodels.org/stable/generated/statsmodels.stats.contingency_tables.mcnemar.html)
+
+The equal-spend exact paired policy allocates $\alpha/K$ to each of the $K$
+prespecified looks and rejects at the first exact p-value at or below that
+threshold. Under the paired sharp null, the exact test at each fixed look has
+rejection probability at most its allocation. The union bound gives
+$\Pr_0(\text{any rejection})\le\sum_{j=1}^K\alpha/K=\alpha$, including when
+the looks share observations. All $K$ looks, including the final one, use the
+same threshold. This finite-horizon policy requires the look schedule to be
+fixed before monitoring. Its allocation applies only to the specified looks.
+[R Bonferroni p-value adjustment](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/p.adjust.html)
 
 The simulation generates two independent Bernoulli outcomes of the same risk
 in each pair. The replay uses a fixed random sample of observed no-email
@@ -170,17 +187,28 @@ separate retrospective analysis.
 [Original Hillstrom challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html)
 [Rosenbaum and Silber (2009), section 2.2](https://pmc.ncbi.nlm.nih.gov/articles/PMC3416023/)
 
-The alternative simulation uses independent Bernoulli outcomes at the
-configured baseline and shifted treatment rate. The default is 10% control and
-12% treatment, with 20 scheduled looks through 2,000 pairs. Power in this
-simulation means rejection by the horizon. Median time to detection is reported
-in pairs among detecting runs, which can be different subsets across rules.
-Repeated unadjusted policies report rejection at an inflated null error rate,
-so their alternative rates do not compare power at equal error control.
+The alternative simulations use independent Bernoulli outcomes at the
+configured baseline and shifted treatment rate. The CLI `demo` sets 10% control
+and 12% treatment for its primary alternative and defaults to 4,000 replications
+per scenario. The Python `run_benchmark` defaults are 5% control, 7% treatment and
+2,000 replications per scenario. Both defaults use 20 scheduled looks through
+2,000 pairs. The sensitivity grid evaluates lifts of 1, 2 and 4 percentage points
+with the same control risk, horizon and look schedule. A lift that places the
+treatment risk outside the open unit interval is omitted from the grid. When
+the primary lift matches a grid point, that point uses the primary simulation.
+
+Power in these simulations means rejection by the horizon. Median time to
+detection is reported in pairs among detecting runs, which can be different
+subsets across rules. The planned exact, equal-spend exact and anytime-valid
+policies each control false alarms at or below the same nominal alpha under
+their paired null and design conditions. The repeated unadjusted policies
+operate at a higher null rejection rate in these scenarios.
 
 The report gives counts, rates and pointwise 95% Wilson intervals for the final
 Monte Carlo rates. The intervals quantify finite-replication noise. Methods
 share replicas, so interval overlap alone does not test a difference between
 methods. The error guarantee for the e-test follows from the martingale.
-Simulation results describe the chosen risks, horizon and look schedule.
+The planned and equal-spend exact guarantees follow from the fixed-look
+randomization distribution and the union bound. Simulation results describe
+the chosen risks, horizon and look schedule.
 [Wilson (1927)](https://doi.org/10.1080/01621459.1927.10502953)

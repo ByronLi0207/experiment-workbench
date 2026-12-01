@@ -40,8 +40,9 @@ documented version.
    per eligible unit with a mature outcome window. Encode events as `1` and
    true non-events as `0`.
 3. Copy [the independent plan](../examples/experiment.json) or
-   [the paired plan](../examples/paired.json), then edit the fields. Analyze the
-   export with the corresponding design.
+   [the paired plan](../examples/paired.json), then edit the fields. For paired
+   monitoring, record the assigned units, arms and pair order before inspecting
+   outcomes. Keep that roster separate from the completed-outcome export.
 
 ```sh
 uv run --locked abtest-workbench analyze \
@@ -54,19 +55,32 @@ unit in the independent test. The audit screens ledger counts for SRM and
 reconciles missing outcomes, unexpected IDs and arm mismatches. Incomplete or
 inconsistent exports produce an audit-only decision. An export with a single
 arm retains its counts and allocation audit. Without a ledger, the allocation
-screen covers only the outcome export. Paired analyses use the complete
-prefix of prespecified pairs and omit `--assignments`.
+screen covers only the outcome export.
+
+```sh
+uv run --locked abtest-workbench analyze \
+  --input private/paired-outcomes.csv --config private/paired-plan.json \
+  --pair-roster private/paired-roster.csv --output private/paired-report
+```
+
+The paired roster contains `unit_id,arm,pair_order`, with both units of every
+predeclared pair and no outcome. The outcome export must match the roster
+prefix by unit, arm and order. Later roster pairs may be pending. A missing
+roster or a mismatch yields an audit hold. The software checks the match and
+records the roster digest. The experiment owner records when the roster was
+frozen and how pairs were randomized and revealed.
 
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
 | `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
 | `arm` | Always | Literal `control` or `treatment`. |
 | `outcome` | Always | Literal `0` or `1`. |
-| `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. |
-| `segment` | Segment analysis | One pre-assignment category per participant. |
+| `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
+| `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
 | `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
 
-Headers are case-sensitive. Extra fields are ignored. Missing outcome values
+Headers are case-sensitive. Unrecognized columns are ignored, but fields
+reserved for the other design are rejected. Missing outcome values
 within a row, duplicate IDs and incomplete pairs raise an error. A
 `pair_order` column requires the paired design. The CSV may be
 unordered because `pair_order` provides the prespecified sequence. Do not
@@ -86,8 +100,12 @@ examples in the [README](../README.md) are ready to run without historical data.
 
 Paired mode assumes an independent fair treatment coin for every preformed
 pair and a fixed ordering and follow-up rule. It reports the raw difference
-descriptively. Paired power, paired CUPED and paired subgroup inference require
-a separate design. Independent-arm power is supplied as a reference.
+descriptively. Independent-arm power is supplied as a reference. The default
+bundle omits pair-by-pair evidence and suppresses small outcome cells. For
+authorized internal monitoring, add `--include-pair-trace` and keep the new
+bundle under `private/`. The HTML, JSON and monitoring chart in that bundle can
+reveal individual outcomes. Successive aggregate snapshots can also disclose
+incremental results when a recipient knows the order of the pairs.
 
 ## Review and hand off
 
@@ -97,7 +115,8 @@ a separate design. Independent-arm power is supplied as a reference.
   on decision holds and labels a calculable lift as descriptive.
 - Interpret risk differences in percentage points. Compare the full-cohort
   estimate for the primary decision. Compare raw and adjusted precision on
-  the same held-out CUPED cohort.
+  the same held-out CUPED cohort. Sparse held-out cohorts have no nominal CUPED
+  tests or intervals.
 - Discuss subgroup interaction contrasts when lift varies by segment. Review
   the Holm-adjusted p-values and pointwise intervals together. Share the
   suppressed report only after checking labels and complementary disclosures
@@ -111,8 +130,10 @@ a separate design. Independent-arm power is supplied as a reference.
 
 `sh scripts/ci.sh fast` runs the core tests and build with no dataset fetch.
 `sh scripts/ci.sh demo` also runs the public sample, audits the generated report
-bundle and checks published reference values. An initial dependency install
-requires access to the package registry.
+bundle and checks it against the committed demo. Both CI modes also run the
+synthetic examples through the installed wheel. An initial dependency install
+requires access to the package registry. Use `sh scripts/refresh-demo.sh` to
+refresh the committed historical assets.
 Retry a transient source failure using the same command. To investigate
 different rates, compare the input hash, configuration, numerical package
 versions, seed and number of benchmark replications. Source and numerical
