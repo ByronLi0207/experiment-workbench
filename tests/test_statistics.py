@@ -96,40 +96,56 @@ def test_fixed_binary_interval_keeps_uncertainty_with_no_events():
 
 def test_cuped_pilot_and_welch_evaluation_match_r():
     # lm(y ~ x + a) on the pilot, then stats::t.test on held-out adjusted outcomes.
-    covariate = np.tile([0, 0, 0, 0, 1, 1, 1, 1], 4)
-    arm = np.tile([0] * 8 + [1] * 8, 2)
+    covariate = np.tile([0, 0, 0, 0, 1, 1, 1, 1], 6)
+    arm = np.asarray([0] * 8 + [1] * 8 + [0] * 16 + [1] * 16)
     outcome = covariate.copy()
-    outcome[20] = 0
-    outcome[24] = 1
-    result = cuped_effect(outcome, arm, covariate, np.arange(32) < 16)
+    outcome[[20, 28]] = 0
+    outcome[[32, 40]] = 1
+    result = cuped_effect(outcome, arm, covariate, np.arange(48) < 16)
     assert result["theta"] == pytest.approx(1)
-    assert result["analysis_n"] == 16
+    assert result["analysis_n"] == 32
     assert result["pilot_n"] == 16
+    assert result["holdout_status"] == "ok"
     adjusted = result["adjusted"]
     assert adjusted["control_score"] == pytest.approx(.375)
     assert adjusted["treatment_score"] == pytest.approx(.625)
     assert "control_rate" not in adjusted
     assert "treatment_rate" not in adjusted
     assert adjusted["effect"] == pytest.approx(.25)
-    assert adjusted["standard_error"] == pytest.approx(.1767766952966369)
-    assert adjusted["p_value"] == pytest.approx(.179151699178298)
-    assert adjusted["ci_lower"] == pytest.approx(-.1291483028063286)
-    assert adjusted["ci_upper"] == pytest.approx(.6291483028063286)
+    assert adjusted["standard_error"] == pytest.approx(.120761472884912)
+    assert adjusted["p_value"] == pytest.approx(.04713721947955542)
+    assert adjusted["ci_lower"] == pytest.approx(.003372170144775417)
+    assert adjusted["ci_upper"] == pytest.approx(.496627829855224523)
     assert result["variance_reduction"] == pytest.approx(.5333333333333333)
-    assert result["adjusted_variance"] == pytest.approx(.03125)
-    assert result["raw_variance"] == pytest.approx(.06696428571428571)
+    assert result["adjusted_variance"] == pytest.approx(.01458333333333333)
+    assert result["raw_variance"] == pytest.approx(.03125)
+
+
+def test_sparse_cuped_holdout_is_descriptive_even_with_nonzero_variance():
+    y = np.tile([0, 1], 6)
+    a = np.asarray([0] * 4 + [1] * 4 + [0] * 2 + [1] * 2)
+    x = np.arange(len(y), dtype=float)
+    result = cuped_effect(y, a, x, np.arange(len(y)) < 8)
+    assert result["holdout_status"] == "sparse_holdout"
+    assert result["adjusted"]["effect"] is not None
+    assert result["raw_variance"] > 0
+    assert result["adjusted_variance"] > 0
+    for estimate in (result["raw"], result["adjusted"]):
+        assert estimate["p_value"] is estimate["ci_lower"] is estimate["ci_upper"] is None
 
 
 def test_degenerate_cuped_retains_point_but_marks_inference_unavailable():
-    x = np.tile([0, 0, 1, 1], 4)
-    a = np.tile([0] * 4 + [1] * 4, 2)
-    result = cuped_effect(x, a, x, np.arange(16) < 8)
+    x = np.tile([0, 1], 14)
+    a = np.asarray([0] * 4 + [1] * 4 + [0] * 10 + [1] * 10)
+    result = cuped_effect(x, a, x, np.arange(28) < 8)
     assert result["adjusted"]["effect"] == 0
     assert result["adjusted"]["p_value"] is None
     assert result["adjusted"]["ci_lower"] is None
     assert result["adjusted"]["ci_upper"] is None
     assert result["adjusted"]["status"] == "zero_adjusted_variance"
-    assert result["variance_reduction"] == 1
+    assert result["holdout_status"] == "zero_adjusted_variance"
+    assert result["adjusted_variance"] == 0
+    assert result["variance_reduction"] is None
 
 
 def test_holm_matches_base_r_and_preserves_absent_positions():

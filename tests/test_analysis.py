@@ -4,7 +4,10 @@ import numpy as np
 import pytest
 
 from abtest_workbench import analysis
-from abtest_workbench.analysis import AssignmentRows, ExperimentRows, ReportConfig, analyze, load_assignment_csv
+from abtest_workbench.analysis import (
+    AssignmentRows, ExperimentRows, PairedRosterRows, ReportConfig, analyze, load_assignment_csv,
+    load_paired_roster_csv,
+)
 
 
 def rows(control, treatment, **extra):
@@ -19,6 +22,14 @@ def rows(control, treatment, **extra):
 
 def config(**changes):
     return ReportConfig("Placement", "Purchase", .1, .02, **changes)
+
+
+def paired_inputs():
+    control = [0] * 40 + [1] * 15
+    treatment = [0] * 10 + [1] * 30 + [0] * 5 + [1] * 10
+    export = rows(control, treatment, pair_order=np.tile(np.arange(1, 56), 2))
+    future = rows([0] * 57, [0] * 57, pair_order=np.tile(np.arange(1, 58), 2))
+    return export, PairedRosterRows(future.unit_id, future.treatment, future.pair_order)
 
 
 def test_pre_filtered_ledger_detects_lost_outcomes_in_balanced_export(tmp_path, monkeypatch):
@@ -113,6 +124,31 @@ def test_undersized_cuped_pilot_leaves_primary_result_available():
     assert "at least two" in result["cuped_status"]["detail"]
 
 
+def test_sparse_primary_in_shareable_result_masks_cells_and_linked_metrics():
+    export = rows([0] * 40, [0, 1] * 20)
+    report = analyze(export, config(planned_total=80), provenance={})
+    primary = report["primary"]
+    assert primary["n_control"] == primary["n_treatment"] == 40
+    assert primary["outcomes_suppressed"] is True
+    for key in ("successes_control", "successes_treatment", "control_rate", "treatment_rate", "effect", "p_value"):
+        assert primary[key] is None
+
+
+@pytest.mark.parametrize("sparse_pilot", [False, True])
+def test_shareable_cuped_masks_a_sparse_holdout_or_its_pilot_complement(sparse_pilot):
+    share = .20 if sparse_pilot else .80
+    export = rows([0, 1] * 50, [1, 0] * 50, covariate=np.arange(200))
+    pilot = analysis._pilot_mask(export.unit_id, share)
+    export.outcome[pilot if sparse_pilot else ~pilot] = 0
+    report = analyze(export, config(planned_total=200, pilot_share=share), provenance={})
+    assert report["primary"]["p_value"] is not None
+    cuped = report["cuped"]
+    assert cuped["outcomes_suppressed"] is True
+    assert report["cuped_status"]["status"] == ("withheld" if sparse_pilot else "descriptive_only")
+    assert cuped["raw"]["successes_control"] is cuped["adjusted"]["treatment_score"] is None
+    assert cuped["raw_variance"] is cuped["adjusted_variance"] is cuped["theta"] is None
+
+
 def test_shareable_report_omits_sparse_segment_and_complement():
     labels = np.array(["small-secret"] * 5 + ["hidden-complement"] * 20 + ["visible"] * 40)
     export = rows(
@@ -167,5 +203,107 @@ def test_design_mismatch_and_paired_unsupported_options_are_rejected():
             assignments=AssignmentRows(paired.unit_id, paired.treatment),
         )
     report = analyze(paired, config(design="randomized_pairs"), provenance={})
-    assert report["sequential"]["first_crossing"] == 7
-    assert "fixed_p_value" not in report["sequential"]["final"]
+    assert report["decision"]["tone"] == "hold"
+    assert report["assignment_audit"]["status"] == "unverified"
+    assert report["sequential"] is None
+
+
+def test_paired_roster_reconciles_complete_prefix_and_trace_requires_opt_in(tmp_path):
+    export, roster = paired_inputs()
+    path = tmp_path / "paired.csv"
+    lines = ["unit_id,arm,pair_order"] + [
+        f"{unit},{'treatment' if arm else 'control'},{order}"
+        for unit, arm, order in reversed(list(zip(roster.unit_id, roster.treatment, roster.pair_order)))
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    roster, digest = load_paired_roster_csv(path)
+    assert len(digest) == 64
+    result = analyze(export, config(design="randomized_pairs"), provenance={}, paired_roster=roster)
+    audit = result["assignment_audit"]
+    assert audit["scope"] == "paired_roster"
+    assert audit["status"] == "complete"
+    assert audit["reconciled_pairs"] == 55
+    assert audit["roster_pairs"] == 57
+    assert audit["pending_pairs"] == 2
+    public = result["sequential"]
+    assert public["trace_included"] is False and public["crossed"] is True
+    assert public["first_crossing"] is None and public["looks"] == []
+    assert public["final"]["treatment_wins"] == 30
+    assert public["final"]["anytime_p"] is None
+    assert all(unit not in json.dumps(result) for unit in ["c54", "t54"])
+    internal = analyze(
+        export, config(design="randomized_pairs"), provenance={}, paired_roster=roster, include_pair_trace=True,
+    )["sequential"]
+    assert internal["trace_included"] is True
+    assert internal["first_crossing"] is not None
+    assert len(internal["looks"]) == 55
+    assert internal["final"]["anytime_p"] < .05
+
+
+@pytest.mark.parametrize(
+    ("csv_text", "reason"),
+    [
+        ("unit_id,arm,pair_order\nc,control,0\n", "positive integer"),
+        ("unit_id,arm,pair_order\nc,control,1\nc,treatment,1\n", "duplicate unit_id"),
+        ("unit_id,arm,pair_order,outcome\nc,control,1,1\n", "exclude the outcome"),
+    ],
+)
+def test_malformed_roster_csv_is_rejected_before_analysis(tmp_path, csv_text, reason):
+    path = tmp_path / "roster.csv"
+    path.write_text(csv_text, encoding="utf-8")
+    with pytest.raises(ValueError, match=reason):
+        load_paired_roster_csv(path)
+
+
+def test_paired_roster_mismatch_or_invalid_layout_holds_the_decision():
+    export, roster = paired_inputs()
+    roster.pair_order[[0, 1]] = roster.pair_order[[1, 0]]
+    result = analyze(export, config(design="randomized_pairs"), provenance={}, paired_roster=roster)
+    assert result["assignment_audit"]["status"] == "inconsistent"
+    assert result["assignment_audit"]["order_mismatches"] == 2
+    assert result["decision"]["tone"] == "hold" and result["sequential"] is None
+    roster.pair_order[0] = 1
+    result = analyze(export, config(design="randomized_pairs"), provenance={}, paired_roster=roster)
+    assert result["assignment_audit"]["status"] == "invalid"
+    assert result["decision"]["tone"] == "hold" and result["sequential"] is None
+
+
+def test_paired_roster_audits_swapped_arms_and_unexpected_units():
+    export, roster = paired_inputs()
+    roster.treatment[[0, 57]] = roster.treatment[[57, 0]]
+    roster.unit_id[1] = "different-control"
+    report = analyze(export, config(design="randomized_pairs"), provenance={}, paired_roster=roster)
+    audit = report["assignment_audit"]
+    assert audit["status"] == "inconsistent"
+    assert audit["arm_mismatches"] == 2
+    assert audit["missing_control"] == 1
+    assert audit["unexpected_outcomes"] == 1
+    assert report["primary"]["effect"] is None and report["sequential"] is None
+
+
+def test_small_pair_contingency_cell_hides_linked_final_evidence_by_default():
+    control = [0] * 40 + [1] * 14
+    treatment = [0] * 10 + [1] * 30 + [0] * 4 + [1] * 10
+    export = rows(control, treatment, pair_order=np.tile(np.arange(1, 55), 2))
+    roster = PairedRosterRows(export.unit_id, export.treatment, export.pair_order)
+    result = analyze(export, config(design="randomized_pairs"), provenance={}, paired_roster=roster)
+    assert result["primary"]["outcomes_suppressed"] is False
+    summary = result["sequential"]
+    assert summary["outcomes_suppressed"] is True
+    assert summary["final"] is summary["crossed"] is summary["first_crossing"] is None
+    assert summary["looks"] == []
+    assert result["decision"]["tone"] == "hold"
+
+
+def test_absent_reference_does_not_discard_within_segment_results():
+    outcomes = [0, 1] * 30
+    segments = np.tile(np.repeat(["first", "second"], 30), 2)
+    result = analyze(
+        rows(outcomes, outcomes, segment=segments),
+        config(planned_total=120, min_segment_arm=10, segment_reference="absent"), provenance={},
+    )
+    assert result["primary"]["p_value"] is not None
+    assert result["segments"]["reference_status"] == "absent"
+    assert result["segments"]["reference"] is None
+    assert not result["segments"]["interactions"]
+    assert len(result["segments"]["effects"]) == 2

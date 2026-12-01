@@ -34,6 +34,11 @@ def _parser() -> argparse.ArgumentParser:
     custom.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV")
     custom.add_argument("--config", type=Path, required=True, help="JSON analysis plan")
     custom.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger for independent mode")
+    custom.add_argument("--pair-roster", type=Path, help="predeclared unit_id,arm,pair_order roster for paired mode")
+    custom.add_argument(
+        "--include-pair-trace", action="store_true",
+        help="include ordered pair evidence in an internal paired report",
+    )
     custom.add_argument("--output", type=Path, required=True, help="fresh report bundle directory")
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
@@ -109,7 +114,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 from .analysis import load_assignment_csv
 
                 assignments, provenance["assignment_sha256"] = load_assignment_csv(args.assignments)
-            result = analyze(rows, config, provenance=provenance, assignments=assignments)
+            roster = None
+            if args.pair_roster is not None:
+                from .analysis import load_paired_roster_csv
+
+                roster, provenance["paired_roster_sha256"] = load_paired_roster_csv(args.pair_roster)
+            result = analyze(
+                rows, config, provenance=provenance, assignments=assignments, paired_roster=roster,
+                include_pair_trace=args.include_pair_trace,
+            )
 
         from .report import write_reports
 

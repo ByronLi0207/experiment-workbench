@@ -1,6 +1,7 @@
 """Verify design gates and both export formats through the CLI."""
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 
@@ -80,7 +81,12 @@ def test_paired_analysis_uses_ordinal_order_and_sharp_null(tmp_path):
     columns = ("unit_id", "arm", "outcome", "pair_order")
     rows = [(f"c{index}", "control", 0, index) for index in range(10, 0, -1)]
     rows += [(f"t{index}", "treatment", 1, index) for index in range(1, 11)]
-    code, output = run(tmp_path, export(tmp_path, rows, columns), config_for(tmp_path, design="randomized_pairs"))
+    roster = tmp_path / "roster.csv"
+    roster.write_text("unit_id,arm,pair_order\n" + "".join(f"{uid},{arm},{seq}\n" for uid, arm, _, seq in rows))
+    extra = ("--pair-roster", str(roster))
+    data = export(tmp_path, rows, columns)
+    config = config_for(tmp_path, design="randomized_pairs")
+    code, output = run(tmp_path, data, config, extra=(*extra, "--include-pair-trace"))
     assert code == 0
     result = results_at(output)
     assert result["sequential"]["first_crossing"] == 7
@@ -88,8 +94,25 @@ def test_paired_analysis_uses_ordinal_order_and_sharp_null(tmp_path):
     assert "sharp no-effect null" in result["decision"]["detail"]
     assert result["primary"]["p_value"] is None
     assert result["srm"]["applicable"] is False
+    assert (output / "paired-monitoring.png").is_file()
 
-    code, _ = run(tmp_path, export(tmp_path, rows[1:], columns), config_for(tmp_path, design="randomized_pairs"))
+    code, public = run(tmp_path, data, config, name="public", extra=extra)
+    assert code == 0
+    sequence = results_at(public)["sequential"]
+    assert sequence["outcomes_suppressed"] and sequence["looks"] == []
+    assert sequence["crossed"] is None
+    assert sequence["first_crossing"] is None
+    assert not (public / "paired-monitoring.png").exists()
+    html = (public / "index.html").read_text()
+    assert "Anytime p-value" not in html and "Monitoring trace" not in html
+    assert "Small outcome cells" in html
+
+    code, no_roster = run(tmp_path, data, config, name="no-roster")
+    assert code == 0
+    assert results_at(no_roster)["decision"]["tone"] == "hold"
+    assert results_at(no_roster)["sequential"] is None
+
+    code, _ = run(tmp_path, export(tmp_path, rows[1:], columns), config, name="invalid", extra=extra)
     assert code == 2
 
 
@@ -196,17 +219,46 @@ def test_shareable_bundle_omits_suppressed_segment_reference(tmp_path):
         assert "Broad" in rendered
 
 
+def test_sparse_cuped_holdout_keeps_primary_report(tmp_path):
+    units = sorted((f"unit-{index}" for index in range(44)), key=lambda value: hashlib.sha256(value.encode()).digest())
+    rows = [
+        (unit, "control" if index % 2 == 0 else "treatment", int(index % 4 < 2), index % 7)
+        for index, unit in enumerate(units)
+    ]
+    data = export(tmp_path, rows, ("unit_id", "arm", "outcome", "covariate"))
+    config = config_for(tmp_path, planned_total=44, pilot_share=0.91)
+    code, output = run(tmp_path, data, config)
+    assert code == 0
+    result = results_at(output)
+    assert result["primary"]["p_value"] is not None
+    assert result["cuped_status"]["status"] == "descriptive_only"
+    assert result["cuped"]["analysis_n"] == 4
+    for key in ("raw", "adjusted"):
+        assert result["cuped"][key]["p_value"] is None
+        assert result["cuped"][key]["ci_lower"] is None
+    notice = "Nominal CUPED tests and intervals are unavailable"
+    assert notice in (output / "index.html").read_text()
+    assert notice in " ".join(PdfReader(output / "executive-summary.pdf").pages[0].extract_text().split())
+
+
 @pytest.mark.parametrize(
     ("name", "expected_scope"),
-    [("experiment", "assignment_ledger"), ("paired", "paired_prefix")],
+    [("experiment", "assignment_ledger"), ("paired", "paired_roster")],
 )
 def test_checked_in_examples_run_offline(tmp_path, name, expected_scope):
     examples = Path(__file__).resolve().parents[1] / "examples"
-    extra = ("--assignments", str(examples / "experiment-assignments.csv")) if name == "experiment" else ()
+    if name == "experiment":
+        extra = ("--assignments", str(examples / "experiment-assignments.csv"))
+    else:
+        extra = ("--pair-roster", str(examples / "paired-roster.csv"))
     code, output = run(tmp_path, examples / f"{name}.csv", examples / f"{name}.json", extra=extra)
     assert code == 0
     result = results_at(output)
     assert result["assignment_audit"]["scope"] == expected_scope
     assert result["decision"]["tone"] != "hold"
+    if name == "paired":
+        assert result["sequential"]["crossed"]
+        assert result["sequential"]["looks"] == []
+        assert result["sequential"]["first_crossing"] is None
     assert (output / "index.html").is_file()
     assert len(PdfReader(output / "executive-summary.pdf").pages) == 2

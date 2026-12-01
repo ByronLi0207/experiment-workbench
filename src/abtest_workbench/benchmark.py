@@ -10,6 +10,9 @@ from .sequential import paired_log_e
 from .statistics import _binary, _integer, _probability, pooled_score_p_value
 
 
+_GRID_LIFTS = (0.01, 0.02, 0.04)
+
+
 def run_benchmark(
     real_outcomes: ArrayLike,
     *,
@@ -31,6 +34,9 @@ def run_benchmark(
     separate alternative simulation uses the same schedule and draws independent
     binary outcomes at baseline and baseline plus alternative_lift. The lift must
     change the risk and keep the treatment rate strictly between zero and one.
+    The sensitivity grid uses one, two and four percentage-point lifts where the
+    resulting treatment risk is valid. A grid point matching the primary lift
+    shares the primary simulation.
     """
     replications = _integer(replications, "replications", 1)
     pairs = _integer(pairs, "pairs", 1)
@@ -51,7 +57,9 @@ def run_benchmark(
 
     schedule = np.array([(look * pairs) // looks for look in range(1, looks + 1)])
     block_sizes = np.diff(schedule, prepend=0)
-    simulation_seed, replay_seed, alternative_seed = np.random.SeedSequence(seed).spawn(3)
+    simulation_seed, replay_seed, alternative_seed, *grid_seeds = np.random.SeedSequence(seed).spawn(
+        3 + len(_GRID_LIFTS)
+    )
     simulation = np.random.default_rng(simulation_seed)
     replay = np.random.default_rng(replay_seed)
 
@@ -67,15 +75,16 @@ def run_benchmark(
     sim_treatment_wins, sim_control_wins, sim_both = _simulate_pair_counts(
         simulation, block_sizes, outcome_probabilities, replications
     )
-    alternative_probabilities = (
-        (1 - baseline) * (1 - treatment_rate),
-        (1 - baseline) * treatment_rate,
-        baseline * (1 - treatment_rate),
-        baseline * treatment_rate,
+    alternative = _simulate_alternative(
+        baseline, alternative_lift, alternative_seed, block_sizes, schedule, replications, alpha
     )
-    alt_treatment_wins, alt_control_wins, alt_both = _simulate_pair_counts(
-        np.random.default_rng(alternative_seed), block_sizes, alternative_probabilities, replications
-    )
+    alternative_grid = [
+        alternative if lift == alternative_lift else _simulate_alternative(
+            baseline, lift, grid_seed, block_sizes, schedule, replications, alpha
+        )
+        for lift, grid_seed in zip(_GRID_LIFTS, grid_seeds)
+        if baseline < baseline + lift < 1
+    ]
 
     # Flipping individual fair coins within a fixed block is equivalent to one
     # binomial draw on the number of discordant pairs in that block.
@@ -90,26 +99,14 @@ def run_benchmark(
 
     return {
         "alpha": alpha,
+        "alpha_per_look": alpha / looks,
         "confidence_level": 0.95,
         "replications": replications,
         "pairs": pairs,
         "looks": schedule.tolist(),
         "seed": seed,
-        "alternative": {
-            "id": "simulated_alternative",
-            "label": "Simulated nonzero lift",
-            "description": "Independent binary outcomes at distinct control and treatment event rates.",
-            "baseline": baseline,
-            "treatment_rate": treatment_rate,
-            "absolute_lift": alternative_lift,
-            "realized_event_rate": float(
-                (alt_treatment_wins + alt_control_wins + 2 * alt_both).sum()
-                / (2 * pairs * replications)
-            ),
-            "results": _compare_stopping_rules(
-                alt_treatment_wins, alt_control_wins, alt_both, schedule, alpha
-            ),
-        },
+        "alternative": alternative,
+        "alternative_grid": alternative_grid,
         "scenarios": [
             {
                 "id": "simulated",
@@ -150,6 +147,31 @@ def _simulate_pair_counts(rng, block_sizes, probabilities, replications):
     return counts[:, :, 1], counts[:, :, 2], counts[:, :, 3]
 
 
+def _simulate_alternative(baseline, lift, seed, block_sizes, schedule, replications, alpha):
+    treatment_rate = baseline + lift
+    probabilities = (
+        (1 - baseline) * (1 - treatment_rate),
+        (1 - baseline) * treatment_rate,
+        baseline * (1 - treatment_rate),
+        baseline * treatment_rate,
+    )
+    treatment_wins, control_wins, both = _simulate_pair_counts(
+        np.random.default_rng(seed), block_sizes, probabilities, replications
+    )
+    return {
+        "id": "simulated_alternative",
+        "label": "Simulated nonzero lift",
+        "description": "Independent binary outcomes at distinct control and treatment event rates.",
+        "baseline": baseline,
+        "treatment_rate": treatment_rate,
+        "absolute_lift": lift,
+        "realized_event_rate": float(
+            (treatment_wins + control_wins + 2 * both).sum() / (2 * int(schedule[-1]) * replications)
+        ),
+        "results": _compare_stopping_rules(treatment_wins, control_wins, both, schedule, alpha),
+    }
+
+
 def _compare_stopping_rules(treatment_wins, control_wins, both_successes, schedule, alpha):
     """Reduce block counts into first-crossing events on the common look grid."""
     treatment_cumulative = np.cumsum(treatment_wins, axis=-1)
@@ -169,6 +191,8 @@ def _compare_stopping_rules(treatment_wins, control_wins, both_successes, schedu
     fewer_wins = np.minimum(treatment_cumulative, control_cumulative)
     paired_p = np.minimum(1, 2 * binom.cdf(fewer_wins, discordant, 0.5))
     paired_crossing = paired_p <= alpha
+    alpha_per_look = alpha / len(schedule)
+    spent_crossing = (alpha_per_look > 0) & (paired_p <= alpha_per_look)
 
     return [
         _summarize("fixed_horizon", "Fixed horizon", score_crossing[:, -1:], schedule),
@@ -176,6 +200,7 @@ def _compare_stopping_rules(treatment_wins, control_wins, both_successes, schedu
         _summarize("anytime_valid", "Anytime-valid e-test", evidence_crossing, schedule),
         _summarize("fixed_paired", "Planned exact paired sign", paired_crossing[:, -1:], schedule),
         _summarize("paired_peeking", "Repeated exact paired sign", paired_crossing, schedule),
+        _summarize("alpha_spent_paired", "Equal-spend exact paired", spent_crossing, schedule),
     ]
 
 

@@ -89,7 +89,7 @@ def monitor_paths(control, treatment, looks=None, alpha=.05):
     }
 
 
-def sequential_test(control, treatment, alpha=.05, looks=None):
+def sequential_test(control, treatment, alpha=.05, looks=None, *, include_trace=True):
     """Summarize one sequential test on complete, prospectively ordered pairs.
 
     Use independent fair within-pair assignment under a sharp null, or a design
@@ -97,35 +97,38 @@ def sequential_test(control, treatment, alpha=.05, looks=None):
     Freeze pairing and follow-up in advance and reveal outcomes at pair
     maturity. Looks default to every complete pair. The reported anytime
     p-value uses the maximum e-value through the scheduled looks, including
-    the initial e-value of one. Unrepresentably large e-values return None
-    and keep their natural log.
+    the initial e-value of one. Disable the trace to get only the final
+    snapshot and whether a crossing occurred, without exact stopping time or
+    running-maximum p-value. Unrepresentably large e-values return None and
+    keep their natural log.
     """
     control = _binary(control, "control")
     treatment = _binary(treatment, "treatment")
     alpha = _probability(alpha, "alpha")
     path = _paths(control, treatment, looks, alpha)
-    rows = []
-    for index, pairs in enumerate(path["looks"]):
+    def snapshot(index):
         tw = int(path["treatment_wins"][0, index])
         cw = int(path["control_wins"][0, index])
         e_value = float(path["e_values"][0, index])
-        rows.append(
-            {
-                "pairs": int(pairs),
-                "treatment_wins": tw,
-                "control_wins": cw,
-                "discordant_pairs": tw + cw,
-                "log_e": float(path["log_e"][0, index]),
-                "e_value": e_value if math.isfinite(e_value) else None,
-                "anytime_p": float(path["anytime_p_values"][0, index]),
-            }
-        )
-    crossing = next((row["pairs"] for row in rows if row["log_e"] >= -math.log(alpha)), None)
+        return {
+            "pairs": int(path["looks"][index]),
+            "treatment_wins": tw,
+            "control_wins": cw,
+            "discordant_pairs": tw + cw,
+            "log_e": float(path["log_e"][0, index]),
+            "e_value": e_value if math.isfinite(e_value) else None,
+            "anytime_p": float(path["anytime_p_values"][0, index]) if include_trace else None,
+        }
+
+    crossing = path["log_e"][0] >= -math.log(alpha)
+    crossed = bool(crossing.any())
     return {
         "alpha": alpha,
         "threshold": 1 / alpha,
         "n_pairs": len(control),
-        "looks": rows,
-        "first_crossing": crossing,
-        "final": rows[-1],
+        "looks": [snapshot(index) for index in range(len(path["looks"]))] if include_trace else [],
+        "first_crossing": int(path["looks"][crossing.argmax()]) if include_trace and crossed else None,
+        "crossed": crossed,
+        "trace_included": include_trace,
+        "final": snapshot(-1),
     }

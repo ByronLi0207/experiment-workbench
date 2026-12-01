@@ -11,6 +11,10 @@ class InsufficientCupedSample(ValueError):
     """The pilot or held-out evaluation lacks two rows in an arm."""
 
 
+class UnstableCupedAdjustment(ValueError):
+    """The fitted adjustment exceeds supported floating-point precision."""
+
+
 def _probability(value, name):
     value = float(value)
     if not 0 < value < 1:
@@ -264,10 +268,11 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
     Pilot membership and the numeric covariate must be determined before outcomes
     are examined. The pilot slope removes arm means before fitting. The
     evaluation uses Welch inference conditional on that slope, with raw and
-    adjusted variance compared on identical held-out units. Constant pilot
-    covariates use zero slope. Zero residual standard error leaves the adjusted
-    point estimate available with no interval or test. Adjusted arm means are
-    covariate-adjusted scores and can fall outside the unit interval.
+    adjusted variance compared on identical held-out units. Both tests and
+    intervals are withheld if the holdout has fewer than five events or
+    non-events in either arm. A zero adjusted variance also withholds adjusted
+    inference. Constant pilot covariates use zero slope. Adjusted arm means
+    are covariate-adjusted scores and can fall outside the unit interval.
     """
     outcome, assignment = _binary_vectors(outcome, assignment)
     covariate = np.asarray(covariate, dtype=float)
@@ -298,26 +303,43 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
     scaled_theta = float(xc @ yc) / cross if cross else 0.0
     theta = scaled_theta / scale
     center = float(scaled_covariate[pilot].mean())
-    adjusted_control = outcome[control] - scaled_theta * (scaled_covariate[control] - center)
-    adjusted_treatment = outcome[treatment] - scaled_theta * (scaled_covariate[treatment] - center)
+    with np.errstate(over="ignore", invalid="ignore"):
+        adjusted_control = outcome[control] - scaled_theta * (scaled_covariate[control] - center)
+        adjusted_treatment = outcome[treatment] - scaled_theta * (scaled_covariate[treatment] - center)
+        nc, nt = adjusted_control.size, adjusted_treatment.size
+        vc = float(adjusted_control.var(ddof=1)) / nc
+        vt = float(adjusted_treatment.var(ddof=1)) / nt
+        control_score = float(adjusted_control.mean())
+        treatment_score = float(adjusted_treatment.mean())
+    adjusted_variance = vc + vt
+    effect = treatment_score - control_score
+    if not all(math.isfinite(value) for value in (adjusted_variance, control_score, treatment_score, effect)):
+        raise UnstableCupedAdjustment("The fitted CUPED adjustment is outside the supported numeric range.")
 
-    nc, nt = adjusted_control.size, adjusted_treatment.size
-    vc = float(adjusted_control.var(ddof=1)) / nc
-    vt = float(adjusted_treatment.var(ddof=1)) / nt
     raw_variance = float(outcome[control].var(ddof=1)) / nc + float(outcome[treatment].var(ddof=1)) / nt
-    raw = fixed_effect(outcome[~pilot], assignment[~pilot], alpha)
-    control_rate = float(adjusted_control.mean())
-    treatment_rate = float(adjusted_treatment.mean())
-    effect = treatment_rate - control_rate
-    se = math.sqrt(vc + vt)
+    raw = _count_summary(outcome[control], outcome[treatment])
+    sparse = raw["sparse"]
+    if sparse:
+        raw.update(
+            effect=raw["treatment_rate"] - raw["control_rate"], alpha=alpha, status="sparse_holdout",
+            standard_error=None, ci_lower=None, ci_upper=None, p_value=None,
+        )
+    else:
+        raw = fixed_effect(outcome[~pilot], assignment[~pilot], alpha)
+    se = math.sqrt(adjusted_variance)
     p_value, ci_lower, ci_upper, df = None, None, None, None
-    status = "zero_adjusted_variance"
-    if se:
-        df = 1 / ((vc / (vc + vt)) ** 2 / (nc - 1) + (vt / (vc + vt)) ** 2 / (nt - 1))
+    status = "sparse_holdout" if sparse else "zero_adjusted_variance"
+    if se and not sparse:
+        df = 1 / ((vc / adjusted_variance) ** 2 / (nc - 1) + (vt / adjusted_variance) ** 2 / (nt - 1))
         p_value = float(2 * stats.t.sf(abs(effect / se), df))
         half = float(stats.t.isf(alpha / 2, df)) * se
         ci_lower, ci_upper = effect - half, effect + half
-        status = raw["status"]
+        status = "ok"
+        if not math.isfinite(ci_lower) or not math.isfinite(ci_upper):
+            raise UnstableCupedAdjustment("The fitted CUPED interval is outside the supported numeric range.")
+    reduction = 1 - adjusted_variance / raw_variance if raw_variance and se else None
+    if reduction is not None and not math.isfinite(reduction):
+        raise UnstableCupedAdjustment("The CUPED variance ratio is outside the supported numeric range.")
     scores = {key: value for key, value in raw.items() if key not in ("control_rate", "treatment_rate")}
     return {
         "theta": theta if math.isfinite(theta) else None,
@@ -325,13 +347,14 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
         "pilot_n": int(pilot.sum()),
         "analysis_n": int((~pilot).sum()),
         "pilot_status": "ok" if cross else "constant_within_arm_covariate",
+        "holdout_status": status,
         "raw": raw,
         "adjusted": {
             **scores,
-            "control_score": control_rate,
-            "treatment_score": treatment_rate,
+            "control_score": control_score,
+            "treatment_score": treatment_score,
             "effect": effect,
-            "standard_error": se,
+            "standard_error": se if status == "ok" else None,
             "ci_lower": ci_lower,
             "ci_upper": ci_upper,
             "p_value": p_value,
@@ -339,8 +362,8 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
             "status": status,
         },
         "raw_variance": raw_variance,
-        "adjusted_variance": vc + vt,
-        "variance_reduction": 1 - (vc + vt) / raw_variance if raw_variance else None,
+        "adjusted_variance": adjusted_variance,
+        "variance_reduction": reduction,
     }
 
 
@@ -361,7 +384,9 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
     """Explore disjoint segment effects and contrasts versus one reference.
 
     Supply baseline-defined segments and a reference selected before outcomes.
-    If the reference is omitted, the first sorted label is used. Contrasts use
+    If the reference is omitted, the first sorted label is used. If the
+    specified reference is absent, within-segment effects remain available.
+    Contrasts use
     independent-arm plug-in variances on the additive risk-difference scale.
     Segment and interaction p-values use two separate Holm families and the
     shown intervals are pointwise. An unavailable test retains its place in its
@@ -377,9 +402,6 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
     min_per_arm = _integer(min_per_arm, "min_per_arm", 1)
     groups = sorted(set(segments))
     reference = groups[0] if reference is None else reference
-    if reference not in groups:
-        raise ValueError("segment reference must be present")
-
     rows = {}
     for name in groups:
         mask = segments == name
@@ -396,10 +418,11 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
             result["p_value"] = None
         rows[name] = {**result, "segment": name}
 
-    base = rows[reference]
+    base = rows.get(reference)
     contrasts = []
     z = stats.norm.isf(alpha / 2)
-    for name, group in rows.items():
+    contrast_groups = rows.items() if base is not None else ()
+    for name, group in contrast_groups:
         if name == reference:
             continue
         effect = None
@@ -428,7 +451,8 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
     return {
         "effects": effects,
         "interactions": contrasts,
-        "reference": reference,
+        "reference": reference if base is not None else None,
+        "reference_status": "available" if base is not None else "absent",
         "alpha": alpha,
         "min_per_arm": min_per_arm,
     }

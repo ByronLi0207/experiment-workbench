@@ -24,15 +24,22 @@ MUTED = "#465b6b"
 TEAL = "#116866"
 ORANGE = "#af4e28"
 BLUE = "#3b5e98"
+PURPLE = "#73549b"
 PAPER = "#f3f7f6"
 BORDER = "#d3dfdd"
 
-METHOD_COLORS = {"fixed_paired": BLUE, "paired_peeking": ORANGE, "anytime_valid": TEAL}
+METHOD_COLORS = {
+    "fixed_paired": BLUE,
+    "paired_peeking": ORANGE,
+    "alpha_spent_paired": PURPLE,
+    "anytime_valid": TEAL,
+}
 METHOD_LABELS = {
     "fixed_horizon": "Planned pooled z",
     "naive_peeking": "Repeated pooled z",
     "fixed_paired": "Planned exact paired",
     "paired_peeking": "Repeated exact paired",
+    "alpha_spent_paired": "Equal-spend exact paired",
     "anytime_valid": "Anytime-valid e-test",
 }
 
@@ -61,52 +68,84 @@ def _interval(row: dict) -> str:
 def _write_chart(benchmark: dict, path: Path) -> None:
     figure = Figure(figsize=(10.8, 3.85), dpi=170, facecolor=PAPER)
     FigureCanvasAgg(figure)
-    axes = figure.subplots(1, 2, sharey=True)
-    high = max(
-        max(point for point in method["rates_by_look"] if point is not None)
-        for scenario in benchmark["scenarios"]
-        for method in scenario["results"]
-        if method["method"] in METHOD_COLORS
-    )
+    replay_axis, power_axis = figure.subplots(1, 2)
+    replay = benchmark["scenarios"][1]
+    replay_methods = {method["method"]: method for method in replay["results"]}
     horizon = benchmark["looks"][-1]
-    for axes_index, (axis, scenario) in enumerate(zip(axes, benchmark["scenarios"])):
-        axis.set_facecolor(PAPER)
-        axis.set_title(scenario["label"], loc="left", color=INK, fontsize=12, fontweight="bold", pad=12)
-        axis.axhline(benchmark["alpha"], color=MUTED, linestyle=(0, (3, 3)), linewidth=1.1)
-        methods = {method["method"]: method for method in scenario["results"]}
-        for method_id, color in METHOD_COLORS.items():
-            method = methods[method_id]
-            label = METHOD_LABELS[method_id]
-            if method_id == "fixed_paired":
-                axis.scatter([horizon], [method["rate"]], color=color, s=40, zorder=4, label=label)
-            else:
-                axis.plot(benchmark["looks"], method["rates_by_look"], color=color, linewidth=2.4, label=label)
-                axis.scatter([horizon], [method["rate"]], color=color, s=20, zorder=4)
-        axis.set_xlim(0, horizon * 1.06)
-        axis.set_ylim(0, max(high * 1.16, benchmark["alpha"] * 1.4))
-        axis.set_xlabel("Completed pairs", color=MUTED, fontsize=10, labelpad=8)
-        axis.grid(axis="y", color=BORDER, linewidth=0.8)
-        axis.set_axisbelow(True)
-        axis.tick_params(colors=MUTED, labelsize=9, length=0, pad=5)
+    high = max(
+        max(point for point in replay_methods[method]["rates_by_look"] if point is not None)
+        for method in METHOD_COLORS
+    )
+    _style_axis(replay_axis, "Hillstrom null replay", "Completed pairs", "False-positive rate")
+    replay_axis.axhline(benchmark["alpha"], color=MUTED, linestyle=(0, (3, 3)), linewidth=1.1)
+    replay_axis.set_xlim(0, horizon * 1.06)
+    replay_axis.set_ylim(0, max(high * 1.16, benchmark["alpha"] * 1.4))
+    for method_id, color in METHOD_COLORS.items():
+        method = replay_methods[method_id]
+        label = METHOD_LABELS[method_id]
+        if method_id == "fixed_paired":
+            replay_axis.scatter([horizon], [method["rate"]], color=color, s=40, zorder=4, label=label)
+        else:
+            replay_axis.plot(benchmark["looks"], method["rates_by_look"], color=color, linewidth=2.4, label=label)
+            replay_axis.scatter([horizon], [method["rate"]], color=color, s=20, zorder=4)
+
+    grid = benchmark["alternative_grid"]
+    lifts = [100 * scenario["absolute_lift"] for scenario in grid]
+    powers = [{method["method"]: method["rate"] for method in scenario["results"]} for scenario in grid]
+    _style_axis(power_axis, "Detection under simulated lift", "True lift (percentage points)", "Detection by horizon")
+    power_axis.set_xticks(lifts, labels=[f"+{lift:g}" for lift in lifts])
+    power_axis.set_ylim(0, 1.04)
+    for method_id in ("fixed_paired", "alpha_spent_paired", "anytime_valid"):
+        power_axis.plot(lifts, [point[method_id] for point in powers], color=METHOD_COLORS[method_id],
+                        marker="o", markersize=4.5, linewidth=2.4)
+    for axis in (replay_axis, power_axis):
         axis.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-        for spine in axis.spines.values():
-            spine.set_visible(False)
-        if axes_index == 0:
-            axis.set_ylabel("False-positive rate", color=MUTED, fontsize=10, labelpad=10)
-    handles, labels = axes[0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.52, 0.025),
-                  ncol=3, fontsize=9, frameon=False, labelcolor=INK)
-    figure.subplots_adjust(left=0.102, right=0.98, bottom=0.24, top=0.86, wspace=0.15)
+    handles, labels = replay_axis.get_legend_handles_labels()
+    figure.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.51, 0.025),
+                  ncol=4, fontsize=8.5, frameon=False, labelcolor=INK)
+    figure.subplots_adjust(left=0.108, right=0.97, bottom=0.24, top=0.86, wspace=0.39)
     figure.savefig(path, dpi=170, facecolor=PAPER, metadata={"Software": "Experiment Workbench"})
+
+
+def _style_axis(axis, title: str, xlabel: str, ylabel: str) -> None:
+    axis.set_facecolor(PAPER)
+    axis.set_title(title, loc="left", color=INK, fontsize=12, fontweight="bold", pad=12)
+    axis.set_xlabel(xlabel, color=MUTED, fontsize=10, labelpad=8)
+    axis.set_ylabel(ylabel, color=MUTED, fontsize=10, labelpad=10)
+    axis.grid(axis="y", color=BORDER, linewidth=0.8)
+    axis.set_axisbelow(True)
+    axis.tick_params(colors=MUTED, labelsize=9, length=0, pad=5)
+    for spine in axis.spines.values():
+        spine.set_visible(False)
+
+
+def _write_trace_chart(sequence: dict, path: Path) -> None:
+    figure = Figure(figsize=(10.8, 3.85), dpi=150, facecolor=PAPER)
+    FigureCanvasAgg(figure)
+    axis = figure.subplots()
+    _style_axis(axis, "Paired monitoring", "Completed pairs", "Log evidence")
+    axis.plot([look["pairs"] for look in sequence["looks"]],
+              [look["log_e"] for look in sequence["looks"]], color=TEAL,
+              linewidth=2.2, label="Paired log e-value")
+    axis.axhline(math.log(sequence["threshold"]), color=ORANGE, linestyle=(0, (5, 3)), label="Decision threshold")
+    if sequence["first_crossing"] is not None:
+        crossing = sequence["first_crossing"]
+        axis.axvline(crossing, color=MUTED, linestyle=(0, (3, 3)), label=f"First crossing at pair {crossing:,}")
+    axis.legend(loc="upper left", frameon=False, fontsize=9, labelcolor=INK)
+    figure.subplots_adjust(left=0.10, right=0.96, bottom=0.20, top=0.84)
+    figure.savefig(path, dpi=150, facecolor=PAPER, metadata={"Software": "Experiment Workbench"})
 
 
 def _observed_rows(result: dict) -> list[list[str]]:
     observation = result["primary"]
-    return [
-        ["Arm", "Observed units", "Events", "Observed rate"],
-        [result["control_label"], f"{observation['n_control']:,}", f"{observation['successes_control']:,}", _rate(observation["control_rate"])],
-        [result["treatment_label"], f"{observation['n_treatment']:,}", f"{observation['successes_treatment']:,}", _rate(observation["treatment_rate"])],
-    ]
+    rows = [["Arm", "Observed units", "Events", "Observed rate"]]
+    for arm in ("control", "treatment"):
+        count = observation[f"successes_{arm}"]
+        rows.append([
+            result[f"{arm}_label"], f"{observation[f'n_{arm}']:,}",
+            "Withheld" if count is None else f"{count:,}", _rate(observation[f"{arm}_rate"]),
+        ])
+    return rows
 
 
 def _segment_rows(result: dict) -> list[list[str]]:
@@ -183,11 +222,16 @@ def _evidence_cards(result: dict) -> list[tuple[str, str]]:
     lift = _delta(primary["effect"], signed=True)
     sequence = result["sequential"]
     if sequence is not None:
-        return [
+        cards = [
             ("Observed lift (descriptive)", lift),
             ("Completed pairs", f"{sequence['n_pairs']:,}"),
-            ("Anytime p-value", _prob(sequence["final"]["anytime_p"])),
         ]
+        if sequence["trace_included"]:
+            return [*cards, ("Anytime p-value", _prob(sequence["final"]["anytime_p"]))]
+        status = {True: "Crossed", False: "Pending", None: "Withheld"}[sequence["crossed"]]
+        return [*cards, ("Monitoring threshold", status)]
+    if result["design"] == "randomized_pairs":
+        return [("Observed lift (descriptive)", lift), ("Sequential evidence", "Withheld")]
     if primary["p_value"] is None:
         label = "Observed lift (descriptive)" if primary["effect"] is not None else "Effect estimate"
         return [(label, lift), ("Fixed-sample inference", "Withheld")]
@@ -211,7 +255,14 @@ def _allocation_note(result: dict) -> str:
     audit = result["assignment_audit"]
     scope = audit["scope"]
     if scope == "paired_prefix":
-        return "Each completed pair has one control and one treatment. The report checks the completed prefix of pairs."
+        return "The completed pair structure was checked against the outcome export. Supply the predeclared roster to reconcile assignments and order."
+    if scope == "paired_roster":
+        if audit["status"] == "complete":
+            return (
+                f"Roster reconciliation matched all {audit['reconciled_pairs']:,} completed pairs by unit, arm, and order. "
+                f"{audit['pending_pairs']:,} planned pairs are pending."
+            )
+        return "The completed prefix could not be reconciled with the roster. Review unit IDs, arm assignments, and predeclared order."
     if scope == "assignment_ledger":
         assigned = f"Assignment ledger covers {audit['assigned_total']:,} units."
         if audit["missing_outcomes"] or audit["unexpected_outcomes"] or audit["arm_mismatches"]:
@@ -235,8 +286,9 @@ def _allocation_note(result: dict) -> str:
 
 def _cuped_note(result: dict) -> str:
     cuped = result["cuped"]
-    if cuped is None:
-        return result["cuped_status"]["detail"]
+    status = result["cuped_status"]
+    if cuped is None or cuped.get("outcomes_suppressed"):
+        return status["detail"]
     raw = cuped["raw"]
     adjusted = cuped["adjusted"]
     reduction = cuped["variance_reduction"]
@@ -247,11 +299,12 @@ def _cuped_note(result: dict) -> str:
         variance = f"Estimated sampling variance {direction} by {abs(reduction):.2%}."
     if cuped["pilot_status"] != "ok":
         variance += " The pilot covariate has no within-arm variation."
+    interval = f" (interval {_interval(adjusted)})" if adjusted["ci_lower"] is not None else ""
+    detail = f" {status['detail']}" if status["status"] != "available" else ""
     return (
         f"Pilot {cuped['pilot_n']:,} units, evaluation {cuped['analysis_n']:,} units. "
         f"On the same evaluation cohort, unadjusted lift {_delta(raw['effect'], signed=True)} "
-        f"and adjusted lift {_delta(adjusted['effect'], signed=True)} "
-        f"(interval {_interval(adjusted)}). {variance}"
+        f"and adjusted lift {_delta(adjusted['effect'], signed=True)}{interval}. {variance}{detail}"
     )
 
 
@@ -277,7 +330,7 @@ def _benchmark_note(benchmark: dict) -> str:
         f"{len(benchmark['looks']):,} looks through {benchmark['pairs']:,} pairs. "
         f"The dashed line marks the {_rate(benchmark['alpha'])} nominal threshold. "
         "The historical replay freezes outcomes from the original control arm and reassigns labels "
-        "within artificial pairs. The chart shows paired methods. The pooled z comparator assumes independent arm observations."
+        "within artificial pairs. The pooled z comparator assumes independent arms."
     )
 
 
@@ -285,24 +338,36 @@ def _alternative_note(benchmark: dict) -> str:
     alternative = benchmark["alternative"]
     return (
         f"The alternative simulation uses independent Bernoulli outcomes within each pair "
-        f"with {_rate(alternative['baseline'])} control and {_rate(alternative['treatment_rate'])} treatment rates. "
-        "Power is rejection by the horizon. Median detection time counts completed pairs among detecting runs only. "
-        "Repeated unadjusted tests can inflate false alarms."
+        f"with {_rate(alternative['baseline'])} control and {_rate(alternative['treatment_rate'])} treatment rates in the table. "
+        f"The equal-spend exact test uses {_rate(benchmark['alpha_per_look'])} at each scheduled look. "
+        "Median detection time counts pairs among detecting runs only. Repeated unadjusted tests can inflate false alarms."
     )
 
 
 def _segment_note(result: dict) -> str:
     segments = result["segments"]
+    notes = []
     if segments["suppressed_count"]:
-        return "Some segment rows and related contrasts were withheld to limit disclosure."
-    return ""
+        notes.append("Some segment rows and related contrasts were withheld to limit disclosure.")
+    if segments.get("reference_status") == "absent":
+        notes.append("The configured reference segment is absent. Its contrasts are unavailable.")
+    return " ".join(notes)
 
 
 def _sequence_note(result: dict) -> str:
     sequence = result["sequential"]
     if sequence is None:
+        if result["design"] == "randomized_pairs":
+            return "The stopping decision requires a reconciled predeclared pair roster."
         return "The report has no live sequential evidence. The benchmark illustrates a separately randomized monitoring design." if result["archival"] else "The independent-arm design uses its declared fixed horizon."
+    if sequence["outcomes_suppressed"]:
+        return "Small paired outcome cells limit which monitoring results this report can share."
     final = sequence["final"]
+    if not sequence["trace_included"]:
+        return (
+            f"{sequence['n_pairs']:,} completed pairs, {final['discordant_pairs']:,} discordant. "
+            f"Final log e-value {final['log_e']:.3f}. The shareable report summarizes threshold status across the completed prefix."
+        )
     return (
         f"{sequence['n_pairs']:,} completed pairs, {final['discordant_pairs']:,} discordant. "
         f"Final log e-value {final['log_e']:.3f}, decision threshold {math.log(sequence['threshold']):.3f} on the log scale, "
@@ -312,6 +377,19 @@ def _sequence_note(result: dict) -> str:
 
 def _source_note(result: dict) -> str:
     return result["provenance"]["label"]
+
+
+def _disclosure_note(result: dict) -> str:
+    if result["primary"]["outcomes_suppressed"]:
+        return "Small outcome cells and their derived rates were withheld to limit disclosure."
+    return ""
+
+
+def _internal_trace(result: dict) -> bool:
+    return bool(result["sequential"] and result["sequential"]["trace_included"])
+
+
+INTERNAL_WARNING = "Internal report. The ordered evidence can reveal individual outcomes."
 
 
 def _html_table(rows: list[list[str]]) -> str:
@@ -377,8 +455,24 @@ footer { padding:24px 4px 0; overflow-wrap:anywhere; }
 """
 
 
-def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
+def _embedded_chart(chart: Path, alt: str, caption: str) -> str:
+    encoded = base64.b64encode(chart.read_bytes()).decode("ascii")
+    return (
+        '<figure><div class="chart-wrap" tabindex="0">'
+        f'<img alt="{escape(alt, quote=True)}" src="data:image/png;base64,{encoded}"></div>'
+        '<p class="scroll-cue">Scroll horizontally to see the full chart.</p>'
+        f'<figcaption>{escape(caption)}</figcaption></figure>'
+    )
+
+
+def write_html(result: dict, path: Path, chart: Optional[Path], trace_chart: Optional[Path] = None) -> None:
     decision = result["decision"]
+    header_label = "Historical experiment" if result["archival"] else "Experiment decision report"
+    disclosure = _disclosure_note(result)
+    if _internal_trace(result):
+        header_label = "Internal paired analysis"
+        disclosure = INTERNAL_WARNING
+    disclosure_html = f'<p class="note">{escape(disclosure)}</p>' if disclosure else ""
     cards = "".join(
         f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
         for label, value in _evidence_cards(result)
@@ -404,28 +498,28 @@ def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
     benchmark = ""
     if chart is not None:
         data = result["benchmark"]
-        encoded = base64.b64encode(chart.read_bytes()).decode("ascii")
         benchmark = (
             '<section class="section"><h2>What happens when teams keep peeking?</h2>'
-            '<figure><div class="chart-wrap" tabindex="0">'
-            '<img alt="Cumulative false-positive rates by monitoring rule in two null scenarios" '
-            f'src="data:image/png;base64,{encoded}"></div>'
-            '<p class="scroll-cue">Scroll horizontally to see the full chart and table.</p>'
-            f'<figcaption>{escape(_benchmark_note(data))}</figcaption></figure>'
+            + _embedded_chart(
+                chart, "False-positive rates in the Hillstrom replay and detection rates across three simulated lifts",
+                _benchmark_note(data),
+            )
             + _html_table(_benchmark_rows(data))
             + '<h3>How often did the rules detect a simulated lift?</h3>'
             + f'<p>{escape(_alternative_note(data))}</p>'
             + _html_table(_detection_rows(data)) + "</section>"
         )
-    elif result["sequential"] is not None:
+    elif trace_chart is not None:
         points = [["Completed pairs", "Discordant pairs", "Log e-value", "Anytime p"]]
         points.extend(
             [f"{item['pairs']:,}", f"{item['discordant_pairs']:,}", f"{item['log_e']:.3f}", _prob(item["anytime_p"])]
             for item in result["sequential"]["looks"]
         )
-        benchmark = ('<section class="section"><h2>Monitoring trace</h2>'
-                     '<p>The report samples long traces and always preserves the first threshold crossing.</p>'
-                     + _html_table(points) + "</section>")
+        benchmark = (
+            '<section class="section"><h2>Monitoring trace</h2>'
+            + _embedded_chart(trace_chart, "Paired log e-value across completed pairs", INTERNAL_WARNING)
+            + _html_table(points) + "</section>"
+        )
 
     source = result["provenance"]
     source_html = escape(_source_note(result))
@@ -436,10 +530,10 @@ def write_html(result: dict, path: Path, chart: Optional[Path]) -> None:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(result["experiment"])} | Experiment Workbench</title><style>{HTML_CSS}</style></head>
 <body><main>
-<header><div class="meta"><p>Experiment Workbench</p><p>{"Historical experiment" if result["archival"] else "Experiment decision report"}</p></div>
+<header><div class="meta"><p>Experiment Workbench</p><p>{header_label}</p></div>
 <h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p></header>
 <section class="section decision {escape(decision["tone"])}"><h2>{escape(decision["status"])}</h2><p>{escape(decision["detail"])}</p>
-<div class="stats">{cards}</div>{_html_table(_observed_rows(result))}</section>
+<div class="stats">{cards}</div>{_html_table(_observed_rows(result))}{disclosure_html}</section>
 <div class="grid"><section class="section"><h2>Can we trust the allocation?</h2><p>{escape(_allocation_note(result))}</p></section>
 <section class="section"><h2>Did adjustment increase precision?</h2><p>{escape(_cuped_note(result))}</p></section></div>
 {segments}
@@ -505,6 +599,10 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
                               ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     story += [Spacer(1, 7), card, Spacer(1, 11), table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
+    if _internal_trace(result):
+        story += [Spacer(1, 5), paragraph(INTERNAL_WARNING, "small")]
+    elif _disclosure_note(result):
+        story += [Spacer(1, 5), paragraph(_disclosure_note(result), "small")]
     story += [paragraph("Allocation integrity", "section"), paragraph(_allocation_note(result))]
     story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
     rows = _segment_rows(result)
@@ -521,7 +619,7 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
     story += [paragraph("Monitoring and next test", "title")]
     if chart is not None:
         benchmark = result["benchmark"]
-        story += [paragraph("False alarms under repeated monitoring", "section"),
+        story += [paragraph("False alarms and detection", "section"),
                   paragraph(_benchmark_note(benchmark), "small"),
                   Image(str(chart), width=width, height=width * 3.85 / 10.8),
                   Spacer(1, 6), table(_benchmark_summary(benchmark), (0.25, 0.18, 0.17, 0.17, 0.23)),
@@ -556,10 +654,14 @@ def write_reports(result: dict, output: Path) -> None:
         stage = Path(temporary) / "bundle"
         stage.mkdir()
         chart = None
+        trace_chart = None
         if result.get("benchmark") is not None:
             chart = stage / "false-positive-rates.png"
             _write_chart(result["benchmark"], chart)
-        write_html(result, stage / "index.html", chart)
+        if _internal_trace(result):
+            trace_chart = stage / "paired-monitoring.png"
+            _write_trace_chart(result["sequential"], trace_chart)
+        write_html(result, stage / "index.html", chart, trace_chart)
         write_pdf(result, stage / "executive-summary.pdf", chart)
         (stage / "results.json").write_text(payload, encoding="utf-8")
         try:
