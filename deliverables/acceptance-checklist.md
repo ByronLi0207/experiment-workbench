@@ -6,13 +6,13 @@ client sign-off or a rollout result.
 | Acceptance item | Evidence |
 | --- | --- |
 | Plan sample size from baseline, lift, power, alpha and allocation | `abtest-workbench plan`; numerical comparison with R and statsmodels |
-| Flag sample ratio mismatch | Exact allocation p-value and decision gate; tests for an unbalanced export |
+| Flag sample ratio mismatch | Exact allocation p-value, decision gate, and optional reconciliation against the full independent assignment ledger |
 | Quantify what variance adjustment buys | Same-cohort raw and adjusted estimates, intervals and estimated variance reduction from a disjoint CUPED pilot |
 | Support optional stopping for a specified design | Paired e-test, first threshold crossing and anytime p-value; exact path enumeration and published method references |
-| Quantify repeated-looking risk | Bernoulli null simulation and no-email outcome replay; common look schedule, counts and Monte Carlo intervals |
+| Quantify repeated-looking risk and detection | Bernoulli null, no-email replay and simulated lift with exact paired comparisons, Monte Carlo intervals and conditional detection times |
 | Explore segment heterogeneity | Segment risk differences and reference interactions with separate Holm adjustments |
-| Deliver a decision readout | Standalone HTML, two-page PDF and numeric JSON generated in a single run |
-| Transfer ownership | Data provenance, analysis configuration examples, runbook, methodology, tests and Linux CI workflow |
+| Deliver a decision readout | Standalone HTML, two-page PDF and numeric JSON published together into a fresh directory |
+| Transfer ownership | Data provenance, runnable synthetic examples for both designs, runbook, methodology, tests and Linux CI workflow |
 
 ## Before accepting a new experiment
 

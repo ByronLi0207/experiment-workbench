@@ -1,8 +1,189 @@
 {
   "alpha": 0.05,
   "archival": true,
+  "assignment_audit": {
+    "arm_mismatches": null,
+    "assigned_total": null,
+    "missing_control": null,
+    "missing_outcomes": null,
+    "missing_treatment": null,
+    "scope": "archival_contrast",
+    "status": "unverified",
+    "unexpected_outcomes": null
+  },
   "benchmark": {
     "alpha": 0.05,
+    "alternative": {
+      "absolute_lift": 0.02,
+      "baseline": 0.1,
+      "description": "Independent binary outcomes at distinct control and treatment event rates.",
+      "id": "simulated_alternative",
+      "label": "Simulated nonzero lift",
+      "realized_event_rate": 0.110090875,
+      "results": [
+        {
+          "ci_high": 0.547175752334302,
+          "ci_low": 0.516263323016802,
+          "label": "Fixed horizon",
+          "median_pairs_to_rejection": 2000.0,
+          "method": "fixed_horizon",
+          "rate": 0.53175,
+          "rates_by_look": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            0.53175
+          ],
+          "rejections": 2127,
+          "replications": 4000
+        },
+        {
+          "ci_high": 0.7085822237914737,
+          "ci_low": 0.6800445527688325,
+          "label": "Repeated fixed-z",
+          "median_pairs_to_rejection": 700.0,
+          "method": "naive_peeking",
+          "rate": 0.6945,
+          "rates_by_look": [
+            0.072,
+            0.13025,
+            0.19125,
+            0.23625,
+            0.27875,
+            0.3195,
+            0.3655,
+            0.40525,
+            0.4325,
+            0.469,
+            0.50225,
+            0.52825,
+            0.55675,
+            0.577,
+            0.598,
+            0.6185,
+            0.64075,
+            0.65675,
+            0.67575,
+            0.6945
+          ],
+          "rejections": 2778,
+          "replications": 4000
+        },
+        {
+          "ci_high": 0.13974483171819294,
+          "ci_low": 0.11896707520276553,
+          "label": "Anytime-valid e-test",
+          "median_pairs_to_rejection": 1200.0,
+          "method": "anytime_valid",
+          "rate": 0.129,
+          "rates_by_look": [
+            0.0045,
+            0.0095,
+            0.01225,
+            0.01775,
+            0.0235,
+            0.03025,
+            0.03525,
+            0.041,
+            0.04475,
+            0.0515,
+            0.058,
+            0.06725,
+            0.07625,
+            0.083,
+            0.09025,
+            0.097,
+            0.10475,
+            0.11275,
+            0.11975,
+            0.129
+          ],
+          "rejections": 516,
+          "replications": 4000
+        },
+        {
+          "ci_high": 0.5277210432113082,
+          "ci_low": 0.4967554504280942,
+          "label": "Planned exact paired sign",
+          "median_pairs_to_rejection": 2000.0,
+          "method": "fixed_paired",
+          "rate": 0.51225,
+          "rates_by_look": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            0.51225
+          ],
+          "rejections": 2049,
+          "replications": 4000
+        },
+        {
+          "ci_high": 0.6762502845060222,
+          "ci_low": 0.6469393355897594,
+          "label": "Repeated exact paired sign",
+          "median_pairs_to_rejection": 800.0,
+          "method": "paired_peeking",
+          "rate": 0.66175,
+          "rates_by_look": [
+            0.0445,
+            0.09325,
+            0.1455,
+            0.189,
+            0.229,
+            0.27075,
+            0.31625,
+            0.35425,
+            0.387,
+            0.427,
+            0.459,
+            0.48925,
+            0.51875,
+            0.53975,
+            0.56025,
+            0.58,
+            0.60375,
+            0.623,
+            0.64375,
+            0.66175
+          ],
+          "rejections": 2647,
+          "replications": 4000
+        }
+      ],
+      "treatment_rate": 0.12000000000000001
+    },
     "confidence_level": 0.95,
     "looks": [
       100,
@@ -40,6 +221,7 @@
             "ci_high": 0.053738199679282256,
             "ci_low": 0.04063153566283215,
             "label": "Fixed horizon",
+            "median_pairs_to_rejection": 2000.0,
             "method": "fixed_horizon",
             "rate": 0.04675,
             "rates_by_look": [
@@ -71,6 +253,7 @@
             "ci_high": 0.2562794416278472,
             "ci_low": 0.22971419194470416,
             "label": "Repeated fixed-z",
+            "median_pairs_to_rejection": 400.0,
             "method": "naive_peeking",
             "rate": 0.24275,
             "rates_by_look": [
@@ -102,6 +285,7 @@
             "ci_high": 0.009507263706582007,
             "ci_low": 0.0044397068203533615,
             "label": "Anytime-valid e-test",
+            "median_pairs_to_rejection": 500.0,
             "method": "anytime_valid",
             "rate": 0.0065,
             "rates_by_look": [
@@ -128,6 +312,70 @@
             ],
             "rejections": 26,
             "replications": 4000
+          },
+          {
+            "ci_high": 0.04652718048470552,
+            "ci_low": 0.03435550734181985,
+            "label": "Planned exact paired sign",
+            "median_pairs_to_rejection": 2000.0,
+            "method": "fixed_paired",
+            "rate": 0.04,
+            "rates_by_look": [
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              0.04
+            ],
+            "rejections": 160,
+            "replications": 4000
+          },
+          {
+            "ci_high": 0.20731267072305515,
+            "ci_low": 0.18277306940530758,
+            "label": "Repeated exact paired sign",
+            "median_pairs_to_rejection": 500.0,
+            "method": "paired_peeking",
+            "rate": 0.19475,
+            "rates_by_look": [
+              0.03175,
+              0.05325,
+              0.0695,
+              0.08725,
+              0.1005,
+              0.1135,
+              0.122,
+              0.12975,
+              0.13575,
+              0.14225,
+              0.15175,
+              0.1585,
+              0.1635,
+              0.16725,
+              0.17275,
+              0.17625,
+              0.18125,
+              0.1875,
+              0.19,
+              0.19475
+            ],
+            "rejections": 779,
+            "replications": 4000
           }
         ]
       },
@@ -142,6 +390,7 @@
             "ci_high": 0.06276632202732248,
             "ci_low": 0.04858710277886699,
             "label": "Fixed horizon",
+            "median_pairs_to_rejection": 2000.0,
             "method": "fixed_horizon",
             "rate": 0.05525,
             "rates_by_look": [
@@ -173,6 +422,7 @@
             "ci_high": 0.24813542899196162,
             "ci_low": 0.22187355567322498,
             "label": "Repeated fixed-z",
+            "median_pairs_to_rejection": 600.0,
             "method": "naive_peeking",
             "rate": 0.23475,
             "rates_by_look": [
@@ -204,6 +454,7 @@
             "ci_high": 0.010392791992022945,
             "ci_low": 0.00505273936997787,
             "label": "Anytime-valid e-test",
+            "median_pairs_to_rejection": 200.0,
             "method": "anytime_valid",
             "rate": 0.00725,
             "rates_by_look": [
@@ -229,6 +480,70 @@
               0.00725
             ],
             "rejections": 29,
+            "replications": 4000
+          },
+          {
+            "ci_high": 0.049737219657202666,
+            "ci_low": 0.03713971150958449,
+            "label": "Planned exact paired sign",
+            "median_pairs_to_rejection": 2000.0,
+            "method": "fixed_paired",
+            "rate": 0.043,
+            "rates_by_look": [
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              0.043
+            ],
+            "rejections": 172,
+            "replications": 4000
+          },
+          {
+            "ci_high": 0.20654547054027075,
+            "ci_low": 0.18204170875302653,
+            "label": "Repeated exact paired sign",
+            "median_pairs_to_rejection": 600.0,
+            "method": "paired_peeking",
+            "rate": 0.194,
+            "rates_by_look": [
+              0.02175,
+              0.048,
+              0.065,
+              0.077,
+              0.09025,
+              0.1015,
+              0.11275,
+              0.1195,
+              0.12675,
+              0.137,
+              0.14525,
+              0.151,
+              0.15625,
+              0.16325,
+              0.1705,
+              0.1735,
+              0.1785,
+              0.18325,
+              0.19125,
+              0.194
+            ],
+            "rejections": 776,
             "replications": 4000
           }
         ],
@@ -258,7 +573,7 @@
       "alpha": 0.05,
       "ci_lower": 0.06923049562387577,
       "ci_upper": 0.08409176671808659,
-      "control_rate": 0.10743857671913866,
+      "control_score": 0.10743857671913866,
       "degrees_of_freedom": 32501.62361704918,
       "effect": 0.07666113117098118,
       "n_control": 17043,
@@ -269,8 +584,9 @@
       "status": "ok",
       "successes_control": 1827,
       "successes_treatment": 3139,
-      "treatment_rate": 0.18409970789011984
+      "treatment_score": 0.18409970789011984
     },
+    "adjusted_variance": 1.4372204652270078e-05,
     "analysis_n": 34091,
     "covariate_center": 242.66628490964558,
     "pilot_n": 8522,
@@ -291,8 +607,13 @@
       "successes_treatment": 3139,
       "treatment_rate": 0.18412717034256218
     },
+    "raw_variance": 1.4428354134153264e-05,
     "theta": 0.00010490709405537006,
     "variance_reduction": 0.003891606856964769
+  },
+  "cuped_status": {
+    "detail": "The pilot-fitted adjustment uses a disjoint evaluation cohort.",
+    "status": "available"
   },
   "decision": {
     "detail": "The observed treatment rate was higher. The archive supports a fixed-sample comparison. Assignment chronology and a live stopping plan are unavailable.",
@@ -323,6 +644,7 @@
     "ci_upper": 0.08322674127411137,
     "control_rate": 0.10616727682343002,
     "effect": 0.07658956365153125,
+    "inference_status": "available",
     "n_control": 21306,
     "n_treatment": 21307,
     "p_value": 5.685165482802319e-112,
@@ -342,7 +664,7 @@
     "sha256": "0e5893329d8b93cefecc571777672028290ab69865718020c78c7284f291aece",
     "url": "https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html"
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "segments": {
     "alpha": 0.05,
     "effects": [
@@ -404,6 +726,7 @@
         "treatment_rate": 0.19441517386722867
       }
     ],
+    "interaction_suppressed": false,
     "interactions": [
       {
         "ci_lower": -0.01543072834089022,
@@ -431,7 +754,8 @@
       }
     ],
     "min_per_arm": 100,
-    "reference": "Web"
+    "reference": "Web",
+    "suppressed_count": 0
   },
   "sequential": null,
   "software_version": "0.1.0",
@@ -445,7 +769,8 @@
     "n_treatment": 21307,
     "p_value": 1.0,
     "pearson_p_value": 0.9961348415003554,
-    "pearson_statistic": 2.346701710745547e-05
+    "pearson_statistic": 2.346701710745547e-05,
+    "scope": "archival_contrast"
   },
   "treatment_label": "Men's merchandise email"
 }
