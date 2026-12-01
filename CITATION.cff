@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software, cite it using the metadata below."
+type: software
+title: "Experiment Workbench"
+version: "0.1.0"
+date-released: 2026-12-01
+authors:
+  - name: "{{AUTHOR}}"
+repository-code: "https://github.com/{{GITHUB_USER}}/experiment-workbench"
+license: MIT
+keywords:
+  - controlled experiments
+  - sequential testing
+  - variance reduction
