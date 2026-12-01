@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, cite it using the metadata below."
 type: software
 title: "Experiment Workbench"
-version: "0.1.0"
+version: "0.2.0"
 date-released: 2026-12-01
 authors:
   - name: "{{AUTHOR}}"
