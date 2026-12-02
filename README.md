@@ -1,5 +1,26 @@
 # Experiment Workbench
 
+Experiment Workbench helps growth teams plan binary A/B tests and turn experiment exports into decision-ready HTML, PDF, and JSON reports.
+
+<img src="docs/portfolio/cover.png" width="440" alt="Experiment Workbench compares false-positive rates of 19.40% with 20 checks and 4.30% with one final check.">
+
+Across 4,000 replays of archived no-email outcomes at a nominal 5% threshold, the exact paired test recorded **19.40% false positives over 20 checks** and **4.30% at one planned final check**. See the recorded rates and counts in [deliverables/sample-results.json](deliverables/sample-results.json).
+
+## Quick start
+
+From the repository root, use Python 3.9 or newer and [uv](https://docs.astral.sh/uv/) to analyze the included synthetic example.
+
+```sh
+uv run --locked abtest-workbench analyze \
+  --input examples/experiment.csv --config examples/experiment.json \
+  --assignments examples/experiment-assignments.csv \
+  --output output/portfolio-example
+```
+
+Open `output/portfolio-example/index.html` in a browser. The same folder contains `executive-summary.pdf` and `results.json`.
+
+## Reports and benchmark
+
 A command-line toolkit for planning binary A/B tests and turning experiment exports into decision reports for growth teams.
 
 ![False positives in the Hillstrom replay beside detection rates under simulated lifts of one, two, and four percentage points.](docs/figures/false-positive-rates.png)
