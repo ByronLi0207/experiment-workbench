@@ -1,23 +1,29 @@
-# Experiment Workbench
+# Experiment Workbench: A/B test planning and reporting
 
-Experiment Workbench helps growth teams plan binary A/B tests and turn experiment exports into decision-ready HTML, PDF, and JSON reports.
+<img src="docs/portfolio/cover.png" width="440" alt="Cumulative false positives reached 19.40% with 20 checks and 4.30% with one final check.">
 
-<img src="docs/portfolio/cover.png" width="440" alt="Experiment Workbench compares false-positive rates of 19.40% with 20 checks and 4.30% with one final check.">
+<sub>Cumulative false-positive rates by scheduled check. The planned test was evaluated only at the last check.</sub>
 
-Across 4,000 replays of archived no-email outcomes at a nominal 5% threshold, the exact paired test recorded **19.40% false positives over 20 checks** and **4.30% at one planned final check**. See the recorded rates and counts in [deliverables/sample-results.json](deliverables/sample-results.json).
+Experiment Workbench helps growth teams plan binary A/B tests, audit assignments, and turn experiment exports into HTML, PDF, and JSON reports. Across 4,000 replays of archived no-email outcomes at a nominal 5% threshold, the exact paired test produced **776 false positives (19.40%) with 20 checks** and **172 (4.30%) with one planned final check**. The recorded rates and counts are in [deliverables/sample-results.json](deliverables/sample-results.json).
 
-## Quick start
+## Install and use
 
-From the repository root, use Python 3.9 or newer and [uv](https://docs.astral.sh/uv/) to analyze the included synthetic example.
+Use Python 3.9 or newer and [uv](https://docs.astral.sh/uv/). From the repository root, install the locked environment with `uv sync --locked`.
 
-```sh
-uv run --locked abtest-workbench analyze \
-  --input examples/experiment.csv --config examples/experiment.json \
-  --assignments examples/experiment-assignments.csv \
-  --output output/portfolio-example
-```
+1. Analyze the included synthetic example.
 
-Open `output/portfolio-example/index.html` in a browser. The same folder contains `executive-summary.pdf` and `results.json`.
+   ```sh
+   uv run --locked abtest-workbench analyze \
+     --input examples/experiment.csv --config examples/experiment.json \
+     --assignments examples/experiment-assignments.csv \
+     --output output/portfolio-example
+   ```
+
+2. Open `output/portfolio-example/index.html` in a browser. The same folder contains `executive-summary.pdf` and `results.json`.
+
+See the [statistical methods](docs/methodology.md), [verification steps](#verification-and-citation), [limitations](#limitations), and [citation metadata](CITATION.cff).
+
+Regenerate the chart from the checked-in results with `uv run --locked python docs/portfolio/make_cover.py`.
 
 ## Reports and benchmark
 
