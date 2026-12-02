@@ -29,23 +29,34 @@ def main():
         title_chars=52,
     )
     style_axes(ax, grid_axis="y")
-    ax.plot(checks, repeated["rates_by_look"], color=COLORS["main"], linewidth=2)
-    for result, label, color in (
-        (repeated, "Repeated checks", COLORS["main"]),
-        (planned, "One final check", COLORS["ink"]),
-    ):
-        rate = result["rate"]
-        ax.plot(last_check, rate, marker="o", markersize=5, color=color)
-        ax.annotate(
-            f"{rate:.2%}  {label}",
-            xy=(last_check, rate),
-            xytext=(8, 0),
-            textcoords="offset points",
-            va="center",
-            fontsize=10.5,
-            family=SANS,
-            color=color,
-        )
+    ax.plot(
+        checks, repeated["rates_by_look"], color=COLORS["main"], linewidth=2,
+        marker="o", markersize=5, markevery=[last_check - 1],
+    )
+    ax.annotate(
+        f"{repeated['rate']:.2%}  Repeated checks",
+        xy=(last_check, repeated["rate"]),
+        xytext=(8, 0),
+        textcoords="offset points",
+        va="center",
+        fontsize=10.5,
+        family=SANS,
+        color=COLORS["main"],
+    )
+
+    planned_rate = planned["rate"]
+    ax.axhline(planned_rate, color=COLORS["muted"], linewidth=1, linestyle=(0, (5, 3)))
+    ax.annotate(
+        f"{planned_rate:.2%}  Reference rate from one planned final check",
+        xy=(last_check, planned_rate),
+        xytext=(0, -7),
+        textcoords="offset points",
+        ha="right",
+        va="top",
+        fontsize=10.5,
+        family=SANS,
+        color=COLORS["ink"],
+    )
 
     ax.set_xlim(0.5, last_check * 1.4)
     ax.set_ylim(bottom=0)
