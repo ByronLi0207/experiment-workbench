@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from . import __version__
-from .analysis import MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze, load_experiment_csv, read_config
+from .analysis import (
+    MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze, load_assignment_csv, load_experiment_csv,
+    load_paired_roster_csv, read_config, write_reconciliation,
+)
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
 from .statistics import plan_continuous_sample_size, plan_sample_size
 
@@ -45,7 +48,13 @@ def _parser() -> argparse.ArgumentParser:
     continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
     continuous.add_argument("--metric-column", default="outcome", help="numeric outcome column (default outcome)")
     continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
+    continuous.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger")
+    continuous.add_argument("--treatment-share", type=float, help="expected treatment share with --assignments (default 0.5)")
     continuous.add_argument("--details", action="store_true", help="print the numerical results as JSON")
+    for command in (custom, continuous):
+        command.add_argument(
+            "--reconciliation-output", type=Path, metavar="FILE", help="write unit-level differences to a new private CSV",
+        )
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
     plan.add_argument("--baseline", type=float, help="binary baseline probability, used with --lift")
@@ -161,6 +170,7 @@ def _demo(args: argparse.Namespace) -> dict:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
+    reconciliation_written = False
     try:
         if args.command == "plan":
             _plan(args)
@@ -169,9 +179,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.command == "analyze-continuous":
             from .continuous import analyze_continuous
 
-            result = analyze_continuous(args.input, args.metric_column, args.alpha)
+            if args.treatment_share is not None and args.assignments is None:
+                raise ValueError("--treatment-share requires --assignments")
+            result = analyze_continuous(
+                args.input, args.metric_column, args.alpha, assignments=args.assignments,
+                treatment_share=.5 if args.treatment_share is None else args.treatment_share,
+                reconciliation_output=args.reconciliation_output,
+            )
             if args.details:
                 print(json.dumps(result, indent=2, allow_nan=False))
+            elif "decision" in result:
+                decision = result["decision"]
+                print(f"{decision['status']}. {decision['detail']}")
+                if args.reconciliation_output is not None and result["assignment_audit"]["status"] != "complete":
+                    print(f"Reconciliation differences saved to {args.reconciliation_output}.")
             else:
                 print(f"Estimated average difference in {result['metric_column']}: {result['effect']:+.4g} (treatment minus control).")
                 confidence = 100 * (1 - result["alpha"])
@@ -183,18 +204,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = _demo(args)
         else:
             config = read_config(args.config)
-            rows, digest = load_experiment_csv(args.input)
+            differences_path = args.reconciliation_output
+            if differences_path is not None:
+                if config.design == "randomized_pairs":
+                    if args.pair_roster is None or args.assignments is not None:
+                        raise ValueError("--reconciliation-output requires --pair-roster for randomized_pairs")
+                elif args.assignments is None or args.pair_roster is not None:
+                    raise ValueError("--reconciliation-output requires --assignments for independent analysis")
+            outcome_duplicates = {} if differences_path is not None else None
+            assignment_duplicates = {} if differences_path is not None else None
+            rows, digest = load_experiment_csv(args.input, duplicates=outcome_duplicates)
             provenance = {"label": "User-supplied experiment export", "sha256": digest}
             assignments = None
             if args.assignments is not None:
-                from .analysis import load_assignment_csv
-
-                assignments, provenance["assignment_sha256"] = load_assignment_csv(args.assignments)
+                assignments, provenance["assignment_sha256"] = load_assignment_csv(
+                    args.assignments, duplicates=assignment_duplicates,
+                )
             roster = None
             if args.pair_roster is not None:
-                from .analysis import load_paired_roster_csv
-
-                roster, provenance["paired_roster_sha256"] = load_paired_roster_csv(args.pair_roster)
+                roster, provenance["paired_roster_sha256"] = load_paired_roster_csv(
+                    args.pair_roster, duplicates=assignment_duplicates,
+                )
+            if differences_path is not None and (roster is None or rows.pair_order is not None):
+                reconciliation_written = write_reconciliation(
+                    differences_path, rows, roster if roster is not None else assignments,
+                    outcome_duplicates=outcome_duplicates, assignment_duplicates=assignment_duplicates,
+                )
             result = analyze(
                 rows, config, provenance=provenance, assignments=assignments, paired_roster=roster,
                 include_pair_trace=args.include_pair_trace,
@@ -207,7 +242,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
         print(f"{result['decision']['status']}: {lift}")
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
+        if reconciliation_written:
+            print(f"Reconciliation differences saved to {args.reconciliation_output}.")
         return 0
     except (OSError, ValueError, csv.Error) as error:
         print(f"abtest-workbench: {error}", file=sys.stderr)
+        if reconciliation_written:
+            print(f"Reconciliation differences saved to {args.reconciliation_output}.", file=sys.stderr)
         return 2

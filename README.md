@@ -71,7 +71,7 @@ CSV headers and arm values ignore case and outer spaces. Quote amounts with thou
 
 ## Analyze a continuous metric
 
-Use one row per randomized unit at the planned end of an independent two-arm test. This command calculates a Welch interval from the rows supplied. Check the arm split and outcome coverage yourself first, and include zero revenue for users who spent nothing.
+Use one row per randomized unit at the planned end of an independent two-arm test. Include zero revenue for users who spent nothing. Supply `--assignments` to check the arm split and outcome coverage before computing the Welch interval.
 
 Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units.
 
@@ -89,6 +89,27 @@ Analyzed 8 control and 10 treatment rows. Use --details for JSON.
 ```
 
 The effect is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
+
+## Export assignment differences
+
+Run from the cloned repository root. This synthetic checkout export has a missing outcome, a wrong arm, and an ID outside the assignment ledger.
+
+```sh
+abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv \
+  --metric-column net_revenue --assignments examples/reconciliation-assignments.csv \
+  --reconciliation-output reconciliation.csv
+```
+
+```text
+Hold for assignment reconciliation. Resolve outcome records with unexpected unit IDs or inconsistent arms before estimating effects.
+Reconciliation differences saved to reconciliation.csv.
+```
+
+The ledger needs `unit_id,arm`. Use `--treatment-share` for a planned split other than 50/50. With the ledger, continuous analysis holds for any missing or mismatched outcome or a flagged allocation check. `--details` includes the allocation test and the fraction of IDs with an outcome for each assigned arm.
+
+The private CSV has `unit_id,issue,assigned_arm,observed_arm`, one row per affected ID. Multiple issues or arms use `|` as a separator. The command writes only when it finds unit differences and requires a new file path.
+
+Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or `--pair-roster`. The paired check covers the observed prefix and includes order differences. Duplicate IDs still return code 2 after writing the differences.
 
 ## A full example
 

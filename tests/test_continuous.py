@@ -1,6 +1,8 @@
 """Verify continuous analysis and planning against independent implementations."""
 
+import csv
 import json
+from math import comb
 from pathlib import Path
 from statistics import mean
 
@@ -51,6 +53,160 @@ def test_revenue_export_matches_welch_reference(tmp_path, capsys):
     result = json.loads(output.out)
     assert result["metric_column"] == "revenue"
     assert_welch(result, [1250.50, 0, -37.75], [2500.25, -1050.10, 350, 925.25], 0.1)
+
+
+def test_reconciled_continuous_export_accepts_dirty_csv_and_matches_welch(tmp_path, capsys):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_bytes((
+        "\ufeff ARM , Unit_ID , Cohort\r\n"
+        "Control,c1,web\r\n\r\nCONTROL,c2,web\r\n"
+        "Treatment,t1,mobile\r\n treatment ,t2,mobile\r\n"
+    ).encode("utf-8"))
+    differences = tmp_path / "differences.csv"
+    csv_text = (
+        "\ufeff Unit_ID , ARM , Revenue , Country\r\n"
+        'c1,Control,"1,250.50",US\r\n\r\nc2,control,0,US\r\n'
+        't1,Treatment,"2,500.25",CA\r\nt2,TREATMENT,350,CA\r\n'
+    )
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--metric-column", "revenue",
+        "--assignments", str(ledger), "--reconciliation-output", str(differences),
+    )
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert_welch(result, [1250.50, 0], [2500.25, 350], 0.05)
+    audit = result["assignment_audit"]
+    assert audit["status"] == "complete"
+    assert audit["coverage_control"] == audit["coverage_treatment"] == 1
+    assert result["srm"]["scope"] == "assignment_ledger"
+    assert not differences.exists()
+
+
+def test_continuous_holds_for_missing_unexpected_and_wrong_arm_outcomes(tmp_path, capsys):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text(
+        "unit_id,arm\nc1,control\nc2,control\nt1,treatment\nt2,treatment\n", encoding="utf-8",
+    )
+    differences = tmp_path / "differences.csv"
+    csv_text = "unit_id,arm,outcome\nc1,control,2\nt1,control,1\nt2,treatment,4\nx,treatment,8\n"
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--assignments", str(ledger),
+        "--reconciliation-output", str(differences),
+    )
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    audit = result["assignment_audit"]
+    assert audit["status"] == "inconsistent"
+    assert audit["missing_control"] == audit["unexpected_outcomes"] == audit["arm_mismatches"] == 1
+    assert audit["coverage_control"] == .5
+    assert result["effect"] is result["ci_lower"] is result["ci_upper"] is result["p_value"] is None
+    with differences.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        assert next(reader) == ["unit_id", "issue", "assigned_arm", "observed_arm"]
+        assert sorted(reader) == [
+            ["c2", "missing_outcome", "control", ""],
+            ["t1", "arm_mismatch", "treatment", "control"],
+            ["x", "unexpected_outcome", "", "treatment"],
+        ]
+
+    assert main([
+        "analyze-continuous", "--input", str(tmp_path / "export.csv"), "--assignments", str(ledger),
+    ]) == 0
+    summary = capsys.readouterr()
+    assert summary.out.startswith("Hold for assignment reconciliation")
+    assert "confidence interval" not in summary.out
+
+
+def test_continuous_holds_for_missing_arm_before_welch_sample_size_check(tmp_path, capsys):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text(
+        "unit_id,arm\nc1,control\nc2,control\nt1,treatment\nt2,treatment\n", encoding="utf-8",
+    )
+    code, output = run_analysis(
+        tmp_path, capsys, "unit_id,arm,outcome\nc1,control,2\nc2,control,3\n",
+        "--assignments", str(ledger),
+    )
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    audit = result["assignment_audit"]
+    assert audit["status"] == "incomplete"
+    assert audit["missing_treatment"] == 2
+    assert audit["coverage_control"] == 1
+    assert audit["coverage_treatment"] == 0
+    assert result["effect"] is None
+
+
+def test_continuous_srm_hold_matches_exact_binomial_tail(tmp_path, capsys):
+    units = [("c1", "control"), ("c2", "control")]
+    units.extend((f"t{i}", "treatment") for i in range(1, 19))
+    csv_text = "unit_id,arm,outcome\n" + "".join(
+        f"{unit},{arm},{index}\n" for index, (unit, arm) in enumerate(units)
+    )
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text(
+        "unit_id,arm\n" + "".join(f"{unit},{arm}\n" for unit, arm in units), encoding="utf-8",
+    )
+    differences = tmp_path / "differences.csv"
+    options = ("--assignments", str(ledger), "--reconciliation-output", str(differences))
+    code, output = run_analysis(tmp_path, capsys, csv_text, *options)
+    assert code == 0
+    result = json.loads(output.out)
+    assert result["assignment_audit"]["status"] == "complete"
+    assert result["srm"]["flagged"]
+    # For a fair split, 18 of 20 is as extreme as the symmetric tails 0..2 and 18..20.
+    exact_tail = 2 * sum(comb(20, count) for count in range(3)) / 2**20
+    assert result["srm"]["p_value"] == pytest.approx(exact_tail, rel=0, abs=1e-14)
+    assert result["effect"] is None
+    assert not differences.exists()
+
+    code, output = run_analysis(tmp_path, capsys, csv_text, *options, "--treatment-share", ".9")
+    assert code == 0
+    result = json.loads(output.out)
+    assert not result["srm"]["flagged"]
+    assert_welch(result, [0, 1], list(range(2, 20)), .05)
+    assert not differences.exists()
+
+
+def test_continuous_exports_duplicates_and_reports_the_source_location(tmp_path, capsys):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text("unit_id,arm\nc1,control\nc1,control\nt1,treatment\n", encoding="utf-8")
+    differences = tmp_path / "differences.csv"
+    code, output = run_analysis(
+        tmp_path, capsys, "unit_id,arm,outcome\r\nc1,control,2\r\nt1,treatment,4\r\n\r\nt1,treatment,7\r\n",
+        "--assignments", str(ledger), "--reconciliation-output", str(differences),
+    )
+    assert code == 2
+    assert output.out == ""
+    assert (
+        "ledger.csv: CSV line 3, column unit_id:" in output.err
+        or "export.csv: CSV line 5, column unit_id:" in output.err
+    )
+    assert "duplicate" in output.err
+    assert "one row" in output.err
+    with differences.open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        assert next(reader) == ["unit_id", "issue", "assigned_arm", "observed_arm"]
+        assert sorted(reader) == [
+            ["c1", "duplicate_assignment", "control", "control"],
+            ["t1", "duplicate_outcome", "treatment", "treatment"],
+        ]
+
+
+def test_continuous_reconciliation_locates_invalid_metric_and_tells_how_to_fix(tmp_path, capsys):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text("unit_id,arm\nc1,control\n", encoding="utf-8")
+    differences = tmp_path / "differences.csv"
+    code, output = run_analysis(
+        tmp_path, capsys, 'unit_id,arm,outcome\r\n\r\nc1,control,"12,50"\r\n',
+        "--assignments", str(ledger), "--reconciliation-output", str(differences),
+    )
+    assert code == 2
+    assert "export.csv: CSV line 3, column outcome:" in output.err
+    assert '"1,250.00"' in output.err
+    assert not differences.exists()
 
 
 def test_one_constant_arm_has_a_valid_interval(tmp_path, capsys):

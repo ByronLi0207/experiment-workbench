@@ -292,6 +292,142 @@ def test_one_arm_export_and_assignment_ledger_are_actionable(tmp_path, capsys):
     assert "12 missing outcomes" in html
 
 
+def test_reconciliation_export_keeps_unit_ids_out_of_reports(tmp_path, capsys):
+    data = tmp_path / "outcomes.csv"
+    data.write_bytes(
+        b"\xef\xbb\xbf UNIT_ID , ARM , OUTCOME , COVARIATE , region\r\n"
+        b'checkout-foreign,TREATMENT,1,"1,250.00",web\r\n\r\n'
+        b'checkout-flipped,CONTROL,0,"2,400.00",web\r\n'
+        b"checkout-matched,control,0,0,web\r\n"
+    )
+    ledger = tmp_path / "assignments.csv"
+    ledger.write_bytes(
+        b"\xef\xbb\xbf Unit_ID , aRM , cohort\r\n"
+        b"checkout-missing,treatment,eligible\r\n\r\n"
+        b"checkout-flipped, Treatment ,eligible\r\n"
+        b"checkout-matched,control,eligible\r\n"
+    )
+    differences = tmp_path / "differences.csv"
+    config = config_for(tmp_path, planned_total=4)
+    options = ("--assignments", str(ledger), "--reconciliation-output", str(differences))
+
+    code, output = run(tmp_path, data, config, extra=options)
+    assert code == 0
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "Hold for assignment reconciliation: observed lift unavailable"
+    )
+    with differences.open(newline="", encoding="utf-8") as file:
+        header, *records = csv.reader(file)
+    assert header == ["unit_id", "issue", "assigned_arm", "observed_arm"]
+    assert sorted(records) == [
+        ["checkout-flipped", "arm_mismatch", "treatment", "control"],
+        ["checkout-foreign", "unexpected_outcome", "", "treatment"],
+        ["checkout-missing", "missing_outcome", "treatment", ""],
+    ]
+    assert differences.stat().st_mode & 0o077 == 0
+    result = results_at(output)
+    assert result["primary"]["p_value"] is None
+    assert result["assignment_audit"]["missing_outcomes"] == 1
+    assert result["assignment_audit"]["unexpected_outcomes"] == 1
+    assert result["assignment_audit"]["arm_mismatches"] == 1
+    public = (
+        (output / "index.html").read_text(encoding="utf-8"),
+        (output / "results.json").read_text(encoding="utf-8"),
+        " ".join(page.extract_text() for page in PdfReader(output / "executive-summary.pdf").pages),
+    )
+    for rendered in public:
+        assert all(unit_id not in rendered for unit_id, *_ in records)
+
+    saved = differences.read_bytes()
+    code, output = run(tmp_path, data, config, name="second-report", extra=options)
+    assert code == 2
+    assert "differences.csv" in capsys.readouterr().err
+    assert differences.read_bytes() == saved
+    assert not output.exists()
+
+
+def test_duplicate_reconciliation_exports_one_row_per_unit_before_rejecting(tmp_path, capsys):
+    data = tmp_path / "outcomes.csv"
+    data.write_bytes(b"unit_id,arm,outcome\r\nshared,control,1\r\n\r\nshared,treatment,0\r\n")
+    ledger = tmp_path / "assignments.csv"
+    ledger.write_text("unit_id,arm\nshared,control\nshared,treatment\n", encoding="utf-8")
+    differences = tmp_path / "duplicates.csv"
+    code, output = run(
+        tmp_path, data, config_for(tmp_path),
+        extra=("--assignments", str(ledger), "--reconciliation-output", str(differences)),
+    )
+
+    assert code == 2
+    assert not output.exists()
+    assert "outcomes.csv: CSV line 4, column unit_id: duplicate unit_id" in capsys.readouterr().err
+    with differences.open(newline="", encoding="utf-8") as file:
+        record, = csv.DictReader(file)
+    assert record["unit_id"] == "shared"
+    assert set(record["issue"].split("|")) == {"duplicate_assignment", "duplicate_outcome"}
+    assert record["assigned_arm"] == record["observed_arm"] == "control|treatment"
+
+
+def test_paired_reconciliation_checks_observed_prefix_only(tmp_path, capsys):
+    rows = [
+        ("pair-1-c", "control", 0, 1), ("pair-1-t", "treatment", 1, 1),
+        ("pair-2-c", "control", 0, 2), ("pair-2-t", "treatment", 1, 2),
+        ("pair-3-c", "control", 0, 3), ("pair-3-t", "treatment", 1, 3),
+    ]
+    roster = tmp_path / "roster.csv"
+    roster.write_text(
+        "unit_id,arm,pair_order\n" + "".join(f"{unit},{arm},{order}\n" for unit, arm, _, order in rows),
+        encoding="utf-8",
+    )
+    columns = ("unit_id", "arm", "outcome", "pair_order")
+    config = config_for(tmp_path, design="randomized_pairs")
+    differences = tmp_path / "paired-differences.csv"
+    options = ("--pair-roster", str(roster), "--reconciliation-output", str(differences))
+
+    code, output = run(tmp_path, export(tmp_path, rows[:2], columns), config, extra=options)
+    assert code == 0
+    assert results_at(output)["assignment_audit"]["pending_pairs"] == 2
+    assert not differences.exists()
+
+    code, output = run(
+        tmp_path, export(tmp_path, rows[:3], columns), config, name="broken-prefix", extra=options,
+    )
+    assert code == 2
+    assert "pair_order 2 has no treatment outcome" in capsys.readouterr().err
+    assert not output.exists()
+    with differences.open(newline="", encoding="utf-8") as file:
+        assert list(csv.DictReader(file)) == [
+            {"unit_id": "pair-2-t", "issue": "missing_outcome", "assigned_arm": "treatment", "observed_arm": ""},
+        ]
+
+
+def test_paired_reconciliation_reports_unit_order_mismatches(tmp_path):
+    roster = tmp_path / "roster.csv"
+    roster.write_text(
+        "unit_id,arm,pair_order\nc1,control,1\nt1,treatment,1\nc2,control,2\nt2,treatment,2\n",
+        encoding="utf-8",
+    )
+    data = export(
+        tmp_path, [("c2", "control", 0, 1), ("t1", "treatment", 1, 1),
+                   ("c1", "control", 0, 2), ("t2", "treatment", 1, 2)],
+        ("unit_id", "arm", "outcome", "pair_order"),
+    )
+    differences = tmp_path / "pair-order-differences.csv"
+    code, output = run(
+        tmp_path, data, config_for(tmp_path, design="randomized_pairs"),
+        extra=("--pair-roster", str(roster), "--reconciliation-output", str(differences)),
+    )
+    assert code == 0
+    result = results_at(output)
+    assert result["assignment_audit"]["order_mismatches"] == 2
+    assert result["sequential"] is None
+    with differences.open(newline="", encoding="utf-8") as file:
+        _, *records = csv.reader(file)
+    assert sorted(records) == [
+        ["c1", "pair_order_mismatch", "control", "control"],
+        ["c2", "pair_order_mismatch", "control", "control"],
+    ]
+
+
 def test_sparse_planning_warning_is_visible(tmp_path):
     rows = [(f"c{index}", "control", index % 2) for index in range(12)]
     rows += [(f"t{index}", "treatment", index % 2) for index in range(12)]

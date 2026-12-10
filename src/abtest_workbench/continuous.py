@@ -9,83 +9,90 @@ from collections import defaultdict
 from fractions import Fraction
 from pathlib import Path
 from statistics import stdev
-from typing import Iterator, TextIO
+from typing import Iterator, Optional, TextIO
 
+import numpy as np
 from scipy import stats
 
+from .analysis import (
+    AssignmentRows, _assignment_diagnostics, _assignment_hold, _assignment_row, _csv_error,
+    load_assignment_csv, write_reconciliation,
+)
 
-_ARMS = ("control", "treatment")
 _NUMBER = re.compile(
     r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?"
     r"|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
 )
 
 
-def _csv_rows(handle: TextIO) -> Iterator[tuple[int, list[str]]]:
+def _csv_rows(path: Path, handle: TextIO) -> Iterator[tuple[int, list[str]]]:
     reader = csv.reader(handle, strict=True, skipinitialspace=True)
     while True:
         line = reader.line_num + 1
         try:
             row = next(reader, None)
         except csv.Error as error:
-            raise ValueError(f"CSV line {line}: {error}. Check delimiters and closing quotes.") from error
+            raise ValueError(f"{path.name}: CSV line {line}: {error}. Check delimiters and closing quotes.") from error
         if row is None:
             return
         if row and (len(row) > 1 or row[0].strip()):
             yield line, row
 
 
-def _metric_value(text: str, line: int, column: str) -> float:
+def _metric_value(text: str, path: Path, line: int, column: str) -> float:
     if not text:
-        raise ValueError(
-            f"CSV line {line}, column {column}: missing metric value. Restore the value from the source export."
+        raise _csv_error(
+            path, line, column, "missing metric value. Restore the value from the source export."
         )
     if _NUMBER.fullmatch(text):
         value = float(text.replace(",", ""))
         if math.isfinite(value):
             return value
-    raise ValueError(
-        f"CSV line {line}, column {column}: expected a finite number "
+    raise _csv_error(
+        path, line, column, "expected a finite number "
         '(quote US thousands separators, e.g. "1,250.00")'
     )
 
 
-def _load_arms(path: Path, metric: str) -> tuple[list[float], list[float]]:
-    by_arm: dict[str, list[float]] = {arm: [] for arm in _ARMS}
+def _load_arms(
+    path: Path, metric: str, *, track_assignments: bool,
+    duplicates: Optional[dict[str, ValueError]],
+) -> tuple[list[float], list[float], Optional[AssignmentRows]]:
+    by_arm: tuple[list[float], list[float]] = ([], [])
     seen: set[str] = set()
+    unit_ids, treatments = [], []
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = _csv_rows(handle)
+        rows = _csv_rows(path, handle)
         header_line, header = next(rows, (1, []))
         names = [name.strip().casefold() for name in header]
         columns = {}
         for index, name in enumerate(names):
             if not name:
-                raise ValueError(f"CSV line {header_line}, column {index + 1}: header is blank")
+                raise _csv_error(path, header_line, str(index + 1), "name the column or remove it")
             if name in columns:
-                raise ValueError(f"CSV line {header_line}, column {name}: duplicate header")
+                raise _csv_error(path, header_line, name, "duplicate header. Give each column a unique name.")
             columns[name] = index
         for name in ("unit_id", "arm", metric):
             if name not in columns:
-                raise ValueError(f"CSV line {header_line}, column {name}: required header is missing")
+                raise _csv_error(path, header_line, name, "required header is missing. Add the column to the export.")
 
         for line, row in rows:
             if len(row) < len(names):
-                raise ValueError(f"CSV line {line}, column {names[len(row)]}: missing field")
+                raise _csv_error(path, line, names[len(row)], "missing field. Include a cell for every header.")
             if len(row) > len(names):
-                raise ValueError(
-                    f"CSV line {line}, column {len(names) + 1}: unexpected field "
-                    "(quote numbers that contain commas)"
+                raise _csv_error(
+                    path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes."
                 )
-            unit_id = row[columns["unit_id"]].strip()
-            if not unit_id or unit_id in seen:
-                problem = "blank" if not unit_id else "duplicate"
-                raise ValueError(f"CSV line {line}, column unit_id: {problem} unit ID")
-            seen.add(unit_id)
-            arm = row[columns["arm"]].strip().casefold()
-            if arm not in by_arm:
-                raise ValueError(f"CSV line {line}, column arm: expected control or treatment")
-            by_arm[arm].append(_metric_value(row[columns[metric]].strip(), line, metric))
-    return by_arm["control"], by_arm["treatment"]
+            assignment = {name: row[columns[name]] for name in ("unit_id", "arm")}
+            unit_id, arm = _assignment_row(assignment, path, line, seen, duplicates)
+            by_arm[arm].append(_metric_value(row[columns[metric]].strip(), path, line, metric))
+            if track_assignments:
+                unit_ids.append(unit_id)
+                treatments.append(arm)
+    observed = None
+    if track_assignments:
+        observed = AssignmentRows(np.asarray(unit_ids, dtype=str), np.asarray(treatments, dtype=np.int8))
+    return by_arm[0], by_arm[1], observed
 
 
 def _exact_mean(values: list[float]) -> Fraction:
@@ -105,18 +112,50 @@ def _standard_error(values: list[float]) -> float:
     return math.ldexp(stdev(scaled) / math.sqrt(len(values)), exponent)
 
 
-def analyze_continuous(path: Path, metric_column: str = "outcome", alpha: float = .05) -> dict:
+def analyze_continuous(
+    path: Path, metric_column: str = "outcome", alpha: float = .05, *,
+    assignments: Optional[Path] = None, treatment_share: float = .5,
+    reconciliation_output: Optional[Path] = None,
+) -> dict:
     """Return the absolute difference in means and two-sided Welch inference."""
     metric = metric_column.strip().casefold()
     if not metric or metric in {"unit_id", "arm"}:
         raise ValueError("metric column must be distinct from unit_id and arm and cannot be blank")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
+    if not 0 < treatment_share < 1:
+        raise ValueError("treatment-share must be strictly between 0 and 1")
+    if reconciliation_output is not None and assignments is None:
+        raise ValueError("--reconciliation-output requires --assignments")
     tail = alpha / 2
     if tail == 0:
         raise ValueError("alpha is too small for a two-sided Welch test. Use a larger alpha.")
-    control, treatment = _load_arms(path, metric)
+    outcome_duplicates = {} if reconciliation_output is not None else None
+    control, treatment, observed = _load_arms(
+        path, metric, track_assignments=assignments is not None, duplicates=outcome_duplicates,
+    )
     n_control, n_treatment = len(control), len(treatment)
+    audit_fields = {}
+    if assignments is not None:
+        assignment_duplicates = {} if reconciliation_output is not None else None
+        ledger, _ = load_assignment_csv(assignments, duplicates=assignment_duplicates)
+        if reconciliation_output is not None:
+            write_reconciliation(
+                reconciliation_output, observed, ledger,
+                outcome_duplicates=outcome_duplicates, assignment_duplicates=assignment_duplicates,
+            )
+        audit, srm = _assignment_diagnostics(observed, ledger, treatment_share=treatment_share)
+        for arm in ("control", "treatment"):
+            assigned = srm[f"n_{arm}"]
+            audit[f"coverage_{arm}"] = (assigned - audit[f"missing_{arm}"]) / assigned if assigned else None
+        audit_fields = {"assignment_audit": audit, "srm": srm}
+        hold = _assignment_hold(srm, audit)
+        if hold is not None:
+            return {
+                "metric_column": metric, "n_control": n_control, "n_treatment": n_treatment, "alpha": alpha,
+                "effect": None, "ci_lower": None, "ci_upper": None, "p_value": None,
+                "decision": hold, **audit_fields,
+            }
     if min(n_control, n_treatment) < 2:
         raise ValueError(
             "Welch inference requires at least two rows per arm "
@@ -155,4 +194,5 @@ def analyze_continuous(path: Path, metric_column: str = "outcome", alpha: float 
         "ci_upper": ci_upper,
         "p_value": p_value,
         "alpha": alpha,
+        **audit_fields,
     }

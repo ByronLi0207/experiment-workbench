@@ -1,0 +1,13 @@
+unit_id,arm,net_revenue
+acct-201,control,0
+acct-202,treatment,138.50
+acct-203,treatment,0
+acct-204,control,78.95
+acct-206,treatment,"1,249.00"
+acct-207,control,-24.95
+acct-208,control,46.80
+acct-209,control,19.99
+acct-210,treatment,114.25
+acct-211,control,0
+acct-212,treatment,64.50
+acct-999,treatment,39.95

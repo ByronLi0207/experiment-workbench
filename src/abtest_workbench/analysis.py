@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -169,7 +170,7 @@ def _input_csv(
         fields.add(name)
     missing = required - fields
     if missing:
-        raise _csv_error(path, header_line, ", ".join(sorted(missing)), "required header is missing")
+        raise _csv_error(path, header_line, ", ".join(sorted(missing)), "required header is missing. Add it to the export.")
     if excluded is not None and excluded in fields:
         raise _csv_error(path, header_line, excluded, f"paired roster must exclude the {excluded} column")
 
@@ -187,25 +188,33 @@ def _input_csv(
     return payload, fields, rows()
 
 
-def _assignment_row(row: dict, path: Path, line: int, seen_ids: set[str]) -> tuple[str, int]:
+def _assignment_row(
+    row: dict, path: Path, line: int, seen_ids: set[str],
+    duplicates: Optional[dict[str, ValueError]] = None,
+) -> tuple[str, int]:
     unit_id, arm = row["unit_id"].strip(), row["arm"].strip().casefold()
     if not unit_id:
         raise _csv_error(path, line, "unit_id", "enter the randomized unit's ID")
     if unit_id in seen_ids:
-        raise _csv_error(path, line, "unit_id", "duplicate unit_id. Keep one row per randomized unit.")
+        error = _csv_error(path, line, "unit_id", "duplicate unit_id. Keep one row per randomized unit.")
+        if duplicates is None:
+            raise error
+        duplicates.setdefault(unit_id, error)
     if arm not in ("control", "treatment"):
         raise _csv_error(path, line, "arm", "enter control or treatment")
     seen_ids.add(unit_id)
     return unit_id, int(arm == "treatment")
 
 
-def load_assignment_csv(path: Path) -> tuple[AssignmentRows, str]:
+def load_assignment_csv(
+    path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+) -> tuple[AssignmentRows, str]:
     """Return unique assigned units before outcome filtering and a source digest."""
     payload, _, rows = _input_csv(path, {"unit_id", "arm"})
     seen_ids: set[str] = set()
     unit_ids, assignments = [], []
     for line, row in rows:
-        unit_id, arm = _assignment_row(row, path, line, seen_ids)
+        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates)
         unit_ids.append(unit_id)
         assignments.append(arm)
     if not unit_ids:
@@ -223,13 +232,15 @@ def _pair_order(value: str, path: Path, line: int) -> int:
     return order
 
 
-def load_paired_roster_csv(path: Path) -> tuple[PairedRosterRows, str]:
+def load_paired_roster_csv(
+    path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+) -> tuple[PairedRosterRows, str]:
     """Read the predeclared unit ID, arm and order fields without any outcomes."""
     payload, _, rows = _input_csv(path, {"unit_id", "arm", "pair_order"}, excluded="outcome")
     seen_ids: set[str] = set()
     unit_ids, treatments, pair_orders = [], [], []
     for line, row in rows:
-        unit_id, treatment = _assignment_row(row, path, line, seen_ids)
+        unit_id, treatment = _assignment_row(row, path, line, seen_ids, duplicates)
         unit_ids.append(unit_id)
         treatments.append(treatment)
         pair_orders.append(_pair_order(row["pair_order"], path, line))
@@ -258,7 +269,9 @@ def _covariate_value(text: str, path: Path, line: int) -> float:
     return value
 
 
-def load_experiment_csv(path: Path) -> tuple[ExperimentRows, str]:
+def load_experiment_csv(
+    path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
     payload, fields, rows = _input_csv(path, {"unit_id", "arm", "outcome"})
     unit_ids: list[str] = []
@@ -270,7 +283,7 @@ def load_experiment_csv(path: Path) -> tuple[ExperimentRows, str]:
     pair_orders: list[int] = []
     pair_source_lines: list[int] = []
     for line, row in rows:
-        unit_id, arm = _assignment_row(row, path, line, seen_ids)
+        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates)
         outcome = row["outcome"].strip()
         if outcome not in ("0", "1"):
             raise _csv_error(path, line, "outcome", "enter 0 or 1")
@@ -345,6 +358,111 @@ def _paired_indices(
     return control_index, treatment_index
 
 
+@dataclass(frozen=True)
+class _AssignmentComparison:
+    assigned: dict[str, int]
+    observed: dict[str, int]
+    missing: set[str]
+    unexpected: set[str]
+    arm_mismatches: set[str]
+    order_mismatches: set[str]
+
+    def counts(self) -> dict:
+        missing_treatment = sum(int(self.assigned[unit]) for unit in self.missing)
+        return {
+            "missing_outcomes": len(self.missing),
+            "missing_control": len(self.missing) - missing_treatment,
+            "missing_treatment": missing_treatment,
+            "unexpected_outcomes": len(self.unexpected),
+            "arm_mismatches": len(self.arm_mismatches),
+        }
+
+
+def _compare_assignments(
+    rows: ExperimentRows | AssignmentRows, assignments: AssignmentRows,
+) -> _AssignmentComparison:
+    assigned = dict(zip(assignments.unit_id, assignments.treatment))
+    observed = dict(zip(rows.unit_id, rows.treatment))
+    matched = assigned.keys() & observed.keys()
+    required = assigned.keys()
+    order_mismatches = set()
+    if isinstance(assignments, PairedRosterRows) and isinstance(rows, ExperimentRows) and rows.pair_order is not None:
+        through = max(rows.pair_order, default=0)
+        required = {unit for unit, order in zip(assignments.unit_id, assignments.pair_order) if order <= through}
+        assigned_orders = dict(zip(assignments.unit_id, assignments.pair_order))
+        observed_orders = dict(zip(rows.unit_id, rows.pair_order))
+        order_mismatches = {unit for unit in matched if assigned_orders[unit] != observed_orders[unit]}
+    return _AssignmentComparison(
+        assigned, observed, required - observed.keys(), observed.keys() - assigned.keys(),
+        {unit for unit in matched if assigned[unit] != observed[unit]}, order_mismatches,
+    )
+
+
+def _duplicate_arms(
+    rows: ExperimentRows | AssignmentRows, duplicates: dict[str, ValueError],
+) -> dict[str, set[int]]:
+    arms: dict[str, set[int]] = {unit: set() for unit in duplicates}
+    if arms:
+        for unit, arm in zip(rows.unit_id, rows.treatment):
+            if unit in arms:
+                arms[unit].add(arm)
+    return arms
+
+
+def write_reconciliation(
+    path: Path, rows: ExperimentRows | AssignmentRows, assignments: AssignmentRows,
+    *, outcome_duplicates: dict[str, ValueError], assignment_duplicates: dict[str, ValueError],
+) -> bool:
+    """Write any per-unit differences to a new private file, then report any duplicate input error."""
+    comparison = _compare_assignments(rows, assignments)
+    assigned_duplicates = _duplicate_arms(assignments, assignment_duplicates)
+    observed_duplicates = _duplicate_arms(rows, outcome_duplicates)
+    duplicates = assigned_duplicates.keys() | observed_duplicates.keys()
+    missing, unexpected = comparison.missing, comparison.unexpected
+    arm_mismatches = comparison.arm_mismatches - duplicates
+    order_mismatches = comparison.order_mismatches - duplicates
+    problem_ids = missing | unexpected | arm_mismatches | order_mismatches | duplicates
+    if not problem_ids:
+        return False
+
+    issue_groups = (
+        ("missing_outcome", missing), ("unexpected_outcome", unexpected),
+        ("arm_mismatch", arm_mismatches), ("pair_order_mismatch", order_mismatches),
+        ("duplicate_assignment", assigned_duplicates), ("duplicate_outcome", observed_duplicates),
+    )
+
+    def arm_names(values: set[int]) -> str:
+        return "|".join(("control", "treatment")[arm] for arm in sorted(values))
+
+    def private_file(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600)
+
+    try:
+        handle = open(path, "x", encoding="utf-8", newline="", opener=private_file)
+    except FileExistsError as error:
+        raise ValueError(f"{path} already exists. Choose a new path for --reconciliation-output.") from error
+    try:
+        with handle:
+            writer = csv.writer(handle)
+            writer.writerow(("unit_id", "issue", "assigned_arm", "observed_arm"))
+            for unit in sorted(problem_ids):
+                assigned_arm, observed_arm = comparison.assigned.get(unit), comparison.observed.get(unit)
+                assigned = assigned_duplicates.get(unit, set() if assigned_arm is None else {assigned_arm})
+                observed = observed_duplicates.get(unit, set() if observed_arm is None else {observed_arm})
+                issues = [issue for issue, affected in issue_groups if unit in affected]
+                if unit in duplicates and assigned and observed and assigned.isdisjoint(observed):
+                    issues.append("arm_mismatch")
+                writer.writerow((unit, "|".join(issues), arm_names(assigned), arm_names(observed)))
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    errors = outcome_duplicates or assignment_duplicates
+    if errors:
+        error = next(iter(errors.values()))
+        raise ValueError(f"{error} Reconciliation differences saved to {path}.") from error
+    return True
+
+
 def _paired_roster_audit(rows: ExperimentRows, roster: Optional[PairedRosterRows], n_pairs: int, audit: dict) -> dict:
     audit.update(roster_pairs=None, reconciled_pairs=None, pending_pairs=None, order_mismatches=None)
     if roster is None:
@@ -359,27 +477,17 @@ def _paired_roster_audit(rows: ExperimentRows, roster: Optional[PairedRosterRows
         c_index, _ = _paired_indices(roster.treatment, roster.pair_order)
     except ValueError:
         return audit
-    assigned = dict(zip(roster.unit_id, zip(roster.treatment, roster.pair_order)))
-    observed = dict(zip(rows.unit_id, zip(rows.treatment, rows.pair_order)))
-    expected = {unit for unit, (_, order) in assigned.items() if order <= n_pairs}
-    missing = expected - observed.keys()
-    missing_treatment = sum(int(assigned[unit][0]) for unit in missing)
-    unexpected = len(observed.keys() - assigned.keys())
-    matched = assigned.keys() & observed.keys()
-    arm_mismatches = sum(int(assigned[unit][0] != observed[unit][0]) for unit in matched)
-    order_mismatches = sum(int(assigned[unit][1] != observed[unit][1]) for unit in matched)
-    complete = len(observed) == 2 * n_pairs and not (missing or unexpected or arm_mismatches or order_mismatches)
+    comparison = _compare_assignments(rows, roster)
+    complete = len(comparison.observed) == 2 * n_pairs and not (
+        comparison.missing or comparison.unexpected or comparison.arm_mismatches or comparison.order_mismatches
+    )
     audit.update(
         status="complete" if complete else "inconsistent",
         roster_pairs=len(c_index),
         reconciled_pairs=n_pairs if complete else None,
         pending_pairs=len(c_index) - n_pairs if complete else None,
-        missing_outcomes=len(missing),
-        missing_control=len(missing) - missing_treatment,
-        missing_treatment=missing_treatment,
-        unexpected_outcomes=unexpected,
-        arm_mismatches=arm_mismatches,
-        order_mismatches=order_mismatches,
+        order_mismatches=len(comparison.order_mismatches),
+        **comparison.counts(),
     )
     return audit
 
@@ -396,7 +504,8 @@ def _pilot_mask(unit_ids: np.ndarray, share: float) -> np.ndarray:
 
 
 def _assignment_diagnostics(
-    rows: ExperimentRows, config: ReportConfig, assignments: Optional[AssignmentRows], archival: bool,
+    rows: ExperimentRows | AssignmentRows, assignments: Optional[AssignmentRows],
+    *, treatment_share: float, srm_alpha: float = .01, archival: bool = False, paired: bool = False,
 ) -> tuple[dict, dict]:
     scope = "archival_contrast" if archival else "outcome_export"
     audit = {
@@ -410,7 +519,7 @@ def _assignment_diagnostics(
         "arm_mismatches": None,
     }
     assignment = rows.treatment
-    if config.design == "randomized_pairs":
+    if paired:
         audit["scope"] = "paired_prefix"
         return audit, {
             "scope": "paired_prefix", "applicable": False, "flagged": False,
@@ -420,31 +529,22 @@ def _assignment_diagnostics(
     if assignments is not None:
         scope = "assignment_ledger"
         assignment = assignments.treatment
-        expected = dict(zip(assignments.unit_id, assignments.treatment))
-        observed = dict(zip(rows.unit_id, rows.treatment))
-        if len(expected) != len(assignments.unit_id) or len(assignment) != len(assignments.unit_id):
+        comparison = _compare_assignments(rows, assignments)
+        if len(comparison.assigned) != len(assignments.unit_id) or len(assignment) != len(assignments.unit_id):
             raise ValueError("assignments must contain one arm for each unique unit ID")
-        missing = expected.keys() - observed.keys()
-        missing_treatment = sum(int(expected[unit_id]) for unit_id in missing)
-        unexpected = len(observed.keys() - expected.keys())
-        mismatches = sum(int(expected[unit_id] != observed[unit_id]) for unit_id in expected.keys() & observed.keys())
         status = "complete"
-        if missing:
+        if comparison.missing:
             status = "incomplete"
-        if unexpected or mismatches:
+        if comparison.unexpected or comparison.arm_mismatches:
             status = "inconsistent"
         audit = {
             "scope": scope,
             "status": status,
-            "assigned_total": len(expected),
-            "missing_outcomes": len(missing),
-            "missing_control": len(missing) - missing_treatment,
-            "missing_treatment": missing_treatment,
-            "unexpected_outcomes": unexpected,
-            "arm_mismatches": mismatches,
+            "assigned_total": len(comparison.assigned),
+            **comparison.counts(),
         }
     if assignment.size:
-        srm = srm_test(assignment, treatment_share=config.treatment_share, alpha=config.srm_alpha)
+        srm = srm_test(assignment, treatment_share=treatment_share, alpha=srm_alpha)
         return audit, {**srm, "applicable": True, "scope": scope}
     return audit, {
         "scope": scope, "applicable": False, "flagged": False, "n_control": 0,
@@ -496,7 +596,7 @@ def _release_primary(primary: dict, internal_pairs: bool) -> None:
         primary["outcomes_suppressed"] = True
 
 
-def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dict, archival: bool) -> Optional[dict]:
+def _assignment_hold(srm: dict, audit: dict) -> Optional[dict]:
     if audit["status"] == "inconsistent":
         return {
             "status": "Hold for assignment reconciliation",
@@ -515,6 +615,13 @@ def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dic
             "detail": "Reconcile randomized units without an observed outcome before using effects.",
             "tone": "hold",
         }
+    return None
+
+
+def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dict, archival: bool) -> Optional[dict]:
+    assignment_hold = _assignment_hold(srm, audit)
+    if assignment_hold is not None:
+        return assignment_hold
     if primary["effect"] is None:
         return {
             "status": "Hold for missing outcome arm",
@@ -710,7 +817,10 @@ def analyze(
     elif config.segment_reference is not None and rows.segment is None:
         raise ValueError("segment_reference requires a segment column")
 
-    assignment_audit, srm = _assignment_diagnostics(rows, config, assignments, archival)
+    assignment_audit, srm = _assignment_diagnostics(
+        rows, assignments, treatment_share=config.treatment_share, srm_alpha=config.srm_alpha,
+        archival=archival, paired=paired,
+    )
     primary = _descriptive_primary(rows, config.alpha)
     sequence, segments = None, None
     if paired:
