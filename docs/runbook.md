@@ -119,17 +119,19 @@ Open output/checkout-report/index.html to review the result and assignment check
 
 All 278 shoppers matched by ID and arm. The allocation check gave p = 0.857 for the planned 50/50 split.
 
+Rates are in percent. Rate differences, intervals and thresholds are in percentage points. Revenue is in USD per assigned user.
+
 | Metric | Control | Treatment | Difference | 95% interval | Lower bound must exceed | Check |
 | --- | ---: | ---: | ---: | --- | ---: | --- |
-| 7-day purchase conversion | 14.89% | 28.47% | +13.57 pp | 3.89 to 23.03 pp | 0 pp | Pass |
-| Revenue (USD per assigned user) | 23.43 | 22.33 | -1.10 | -26.86 to 24.65 | -1.00 | Hold |
+| 7-day purchase conversion | 14.89 | 28.47 | +13.57 | 3.89 to 23.03 | 0.00 | Pass |
+| Revenue guardrail | 23.43 | 22.33 | -1.10 | -26.86 to 24.65 | -1.00 | Hold |
 
 Before seeing outcomes, add `"revenue_guardrail": {"metric_column": "net_revenue_7d_usd", "loss_floor": -1.0}` to the independent plan.
-Use a finite loss floor at or below zero in USD per assigned user. The Newcombe conversion interval must clear zero and the Welch revenue interval must clear the loss floor. Both are two-sided intervals at the plan's confidence level. The decision waits for a matching ledger, a clear allocation check and the planned outcome count.
+For a different currency, set the three-letter `currency` code in `revenue_guardrail`, such as `"currency": "CAD"`. The default is USD. Enter all revenue values and a finite loss floor at or below zero in that currency per assigned user. The Newcombe conversion interval must clear zero and the Welch revenue interval must clear the loss floor. Both are two-sided intervals at the plan's confidence level. The decision waits for a matching ledger, a clear allocation check and the planned outcome count.
 
-Export the original shopper key as `unit_id` and the mapped variant as `arm` in both files. In the outcomes file, set `outcome` to 1 when the shopper placed an order and 0 otherwise. Include the revenue column for every assigned shopper, with zero for shoppers who spent nothing. Quote amounts such as `"1,250.00"` and use a decimal point. The example includes ISO and U.S. dates as extra fields. Use `batch_note` for the dates readers need in the report.
+Export the original shopper key as `unit_id` and the mapped variant as `arm` in both files. In the outcomes file, set `outcome` to 1 when the shopper placed an order and 0 otherwise. Include the revenue column for every assigned shopper, with zero for shoppers who spent nothing. Quote amounts such as `"1,250.00"` and use a decimal point. Filter the cohort before export. The analysis ignores date columns. Use `batch_note` to record the assignment and follow-up windows.
 
-The two rows appear in `index.html`, `executive-summary.pdf` and the Excel-ready `metric-results.csv` in the same folder. `results.json` records the plan, input digests and unrounded results. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
+The two rows appear in `index.html`, `executive-summary.pdf` and `metric-results.csv` in the same folder. Each CSV row includes its own `Check` and the `Overall decision`. If the plan includes `batch_note`, both rows include it as `Batch note`. The CSV omits columns with no values. The plan, input digests, unrounded results and interval methods are in `results.json`. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
 
 ## Check completed pairs
 

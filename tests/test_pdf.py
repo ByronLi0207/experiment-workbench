@@ -37,9 +37,16 @@ def test_pdf_preserves_international_labels(tmp_path, experiment, metric, contro
 
     path = tmp_path / "executive-summary.pdf"
     write_pdf(result, path)
-    text = PdfReader(path).pages[0].extract_text()
+    sizes = {}
+
+    def save_size(text, _matrix, _text_matrix, _font, size):
+        sizes[text.strip()] = size
+
+    text = PdfReader(path).pages[0].extract_text(visitor_text=save_size)
     for label in (experiment, metric, control, treatment):
         assert label in text
+    assert 16 <= sizes[experiment] <= 18
+    assert sizes["Experiment summary · page 1"] <= 9
 
 
 def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path):
@@ -55,9 +62,9 @@ def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path)
     )
     result["config"]["batch_note"] = batch
     result["revenue_guardrail"] = {
-        "metric_column": "Net_Revenue_7D_USD", "unit": "USD per assigned user", "loss_floor": -1,
+        "metric_column": "Net_Revenue_7D_CAD", "unit": "CAD per assigned user", "loss_floor": -1,
         "status": "Hold", "detail": "The lower bound did not clear the revenue floor.",
-        "control_mean": 7.125, "treatment_mean": 6.25, "effect": -0.875,
+        "control_mean": 7.128, "treatment_mean": 6.25, "effect": -0.878,
         "ci_lower": -1.774, "ci_upper": 0.024, "p_value": 0.055,
     }
     result["decision"] = {
@@ -77,7 +84,10 @@ def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path)
     for text in (html, first_page):
         assert "Hold rollout" in text
         assert "7-day purchase rate" in text
-        assert "USD per assigned user" in text
+        assert text.count("CAD per assigned user") == 1
+        assert "USD per assigned user" not in text
+        assert "Rate differences, intervals and thresholds are in percentage points." in text
+        assert "Lower bound must exceed" in text
         assert "All 200 assigned units matched by ID and arm." in text
         assert "Exact binomial p-value" in text
         assert "Plan details" in text
@@ -91,17 +101,19 @@ def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path)
         assert reader.fieldnames == [
             "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
             "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
-            "Required lower bound", "Interval method", "Check",
+            "Required lower bound", "Check", "Batch note", "Overall decision",
         ]
         primary, revenue = reader
     assert primary["Experiment"] == revenue["Experiment"] == experiment
+    assert primary["Batch note"] == revenue["Batch note"] == batch
+    assert primary["Overall decision"] == revenue["Overall decision"] == "Hold rollout"
     assert primary["Source column"] == "outcome"
     assert primary["Difference unit"] == "Percentage points"
     assert float(primary["Control"]) == pytest.approx(20)
     assert float(primary["Difference"]) == pytest.approx(25)
     assert primary["Check"] == "Pass"
-    assert revenue["Source column"] == "Net_Revenue_7D_USD"
-    assert revenue["Difference unit"] == "USD per assigned user"
+    assert revenue["Source column"] == "Net_Revenue_7D_CAD"
+    assert revenue["Arm value unit"] == revenue["Difference unit"] == "CAD per assigned user"
     assert revenue["Lower bound"] == "-1.774"
     assert revenue["Required lower bound"] == "-1"
     assert revenue["Check"] == "Hold"

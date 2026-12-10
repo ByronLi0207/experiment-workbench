@@ -59,11 +59,14 @@ def run_checkout(tmp_path, data, ledger, plan, *extra):
 
 
 @pytest.mark.parametrize(
-    "loss_floor,status,decision",
-    [(-1, "Hold", "Hold rollout"), (-100, "Pass", "Rollout criteria met")],
+    "loss_floor,currency,status,decision",
+    [(-1, None, "Hold", "Hold rollout"), (-100, " cad ", "Pass", "Rollout criteria met")],
 )
-def test_joined_report_shares_cohort_and_matches_scipy(tmp_path, capsys, loss_floor, status, decision):
-    data, ledger, plan, control, treatment = checkout_files(tmp_path, loss_floor=loss_floor)
+def test_joined_report_shares_cohort_and_matches_scipy(tmp_path, capsys, loss_floor, currency, status, decision):
+    guardrail = {"metric_column": "Net_Revenue_7d_USD", "loss_floor": loss_floor}
+    if currency is not None:
+        guardrail["currency"] = currency
+    data, ledger, plan, control, treatment = checkout_files(tmp_path, revenue_guardrail=guardrail)
     code, output = run_checkout(tmp_path, data, ledger, plan)
     assert code == 0
     result = json.loads((output / "results.json").read_text(encoding="utf-8"))
@@ -73,10 +76,14 @@ def test_joined_report_shares_cohort_and_matches_scipy(tmp_path, capsys, loss_fl
     assert result["srm"]["p_value"] == 1
     assert result["primary"]["effect"] == pytest.approx(.30)
     assert result["primary"]["ci_lower"] > 0
+    assert result["primary"]["interval_method"] == "Newcombe"
     revenue = result["revenue_guardrail"]
     assert revenue["metric_column"] == "Net_Revenue_7d_USD"
     assert revenue["loss_floor"] == loss_floor
-    assert revenue["unit"] == "USD per assigned user"
+    currency_code = "USD" if currency is None else "CAD"
+    assert result["config"]["revenue_guardrail"]["currency"] == currency_code
+    assert revenue["unit"] == f"{currency_code} per assigned user"
+    assert revenue["interval_method"] == "Welch"
     assert revenue["status"] == status
     assert revenue["control_mean"] == pytest.approx(sum(control) / len(control))
     assert revenue["treatment_mean"] == pytest.approx(sum(treatment) / len(treatment))
@@ -105,7 +112,7 @@ def test_passing_revenue_cannot_override_primary_interval(tmp_path):
     [(True, 160, "Hold for incomplete outcomes"), (False, 159, "Fixed-horizon decision unavailable")],
 )
 def test_joint_inference_waits_for_audit_and_horizon(tmp_path, missing, planned_total, decision):
-    data, ledger, plan, _, _ = checkout_files(tmp_path, missing=missing, planned_total=planned_total)
+    data, ledger, plan, _, _ = checkout_files(tmp_path, missing=missing, planned_total=planned_total, batch_note=None)
     extra = ("--reconciliation-output", str(tmp_path / "private.csv")) if missing else ()
     code, output = run_checkout(tmp_path, data, ledger, plan, *extra)
     assert code == 0
@@ -114,6 +121,11 @@ def test_joint_inference_waits_for_audit_and_horizon(tmp_path, missing, planned_
     assert result["primary"]["ci_lower"] is None
     assert result["revenue_guardrail"]["status"] == "Unavailable"
     assert result["revenue_guardrail"]["ci_lower"] is None
+    with (output / "metric-results.csv").open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        assert {"Batch note", "Lower bound", "Upper bound"}.isdisjoint(reader.fieldnames)
+        assert "Required lower bound" in reader.fieldnames
+        assert [(row["Check"], row["Overall decision"]) for row in reader] == [("Unavailable", decision)] * 2
     if missing:
         with (tmp_path / "private.csv").open(encoding="utf-8", newline="") as file:
             [difference] = list(csv.DictReader(file))
@@ -156,6 +168,7 @@ def test_batch_note_also_works_in_conversion_only_reports(tmp_path):
         ({"revenue_guardrail": {"metric_column": "net_revenue", "loss_floor": 1}}, "loss_floor"),
         ({"revenue_guardrail": {"metric_column": "net_revenue", "loss_floor": "-1"}}, "loss_floor"),
         ({"revenue_guardrail": {"metric_column": "net_revenue"}}, "loss_floor"),
+        ({"revenue_guardrail": {"metric_column": "net_revenue", "loss_floor": -1, "currency": "C$"}}, "currency"),
         ({"design": "randomized_pairs", "planned_total": None}, "independent"),
         ({"batch_note": "   "}, "batch_note"),
     ],

@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 from typing import Optional
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.pdfmetrics import getRegisteredFontNames, registerFont
@@ -119,14 +118,14 @@ def _joint_metrics(result: dict) -> list[dict]:
     return [
         {
             "metric": result["metric"], "column": "outcome", "arm_unit": "Percent",
-            "difference_unit": "Percentage points", "method": "Newcombe",
+            "difference_unit": "Percentage points",
             "control": percent(primary["control_rate"]), "treatment": percent(primary["treatment_rate"]),
             "effect": percent(primary["effect"]), "lower": percent(lower), "upper": percent(primary["ci_upper"]),
             "floor": 0, "status": "Unavailable" if lower is None else ("Pass" if lower > 0 else "Hold"),
         },
         {
             "metric": "Revenue guardrail", "column": revenue["metric_column"], "arm_unit": revenue["unit"],
-            "difference_unit": revenue["unit"], "method": "Welch",
+            "difference_unit": revenue["unit"],
             "control": revenue["control_mean"], "treatment": revenue["treatment_mean"], "effect": revenue["effect"],
             "lower": revenue["ci_lower"], "upper": revenue["ci_upper"],
             "floor": revenue["loss_floor"], "status": revenue["status"],
@@ -135,34 +134,38 @@ def _joint_metrics(result: dict) -> list[dict]:
 
 
 def _joint_table(result: dict) -> list[list[str]]:
-    def amount(value: Optional[float], suffix: str = "", spec: str = ".2f") -> str:
+    def amount(value: Optional[float], spec: str = ".2f") -> str:
         if value is None:
             return "Unavailable"
         if abs(value) >= 1e6 and spec:
             spec = "+.4g" if spec.startswith("+") else ".4g"
-        return f"{value:{spec}}{suffix}"
+        return f"{value:{spec}}"
 
     confidence = 100 * (1 - result["alpha"])
     rows = [[
         "Metric", "Control", "Treatment", "Difference",
         f"{confidence:g}% interval", "Lower bound must exceed", "Check",
     ]]
-    for index, metric in enumerate(_joint_metrics(result)):
-        arm_suffix, difference_suffix = ("%", " pp") if index == 0 else ("", "")
+    for metric in _joint_metrics(result):
         lower, upper, floor = metric["lower"], metric["upper"], metric["floor"]
         boundary_format = ".2f"
         interval = "Unavailable"
         if lower is not None:
             if (lower > floor) != (float(amount(lower)) > float(amount(floor))):
                 boundary_format = ""
-            interval = f"{amount(lower, spec=boundary_format)} to {amount(upper, difference_suffix, boundary_format)}"
-        name = metric["metric"] if index == 0 else f"{metric['metric']} ({metric['arm_unit']})"
+            interval = f"{amount(lower, boundary_format)} to {amount(upper, boundary_format)}"
         rows.append([
-            name, amount(metric["control"], arm_suffix), amount(metric["treatment"], arm_suffix),
-            amount(metric["effect"], difference_suffix, "+.2f"), interval,
-            amount(floor, difference_suffix, boundary_format), metric["status"],
+            metric["metric"], amount(metric["control"]), amount(metric["treatment"]),
+            amount(metric["effect"], "+.2f"), interval, amount(floor, boundary_format), metric["status"],
         ])
     return rows
+
+
+def _joint_unit_note(result: dict) -> str:
+    return (
+        "Rates are in percent. Rate differences, intervals and thresholds are in percentage points. "
+        f"Revenue is in {result['revenue_guardrail']['unit']}."
+    )
 
 
 def _joint_method_note(result: dict) -> str:
@@ -175,19 +178,25 @@ def _joint_method_note(result: dict) -> str:
 
 
 def _write_metric_csv(result: dict, path: Path) -> None:
+    headers = [
+        "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
+        "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
+        "Required lower bound", "Check", "Batch note", "Overall decision",
+    ]
+    rows = [
+        [
+            result["experiment"], metric["metric"], metric["column"], metric["arm_unit"], metric["difference_unit"],
+            metric["control"], metric["treatment"], metric["effect"], 100 * (1 - result["alpha"]),
+            metric["lower"], metric["upper"], metric["floor"], metric["status"],
+            result["config"].get("batch_note"), result["decision"]["status"],
+        ]
+        for metric in _joint_metrics(result)
+    ]
+    columns = [index for index, cells in enumerate(zip(*rows)) if any(cell is not None for cell in cells)]
     with path.open("w", encoding="utf-8-sig", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow([
-            "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
-            "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
-            "Required lower bound", "Interval method", "Check",
-        ])
-        for metric in _joint_metrics(result):
-            writer.writerow([
-                result["experiment"], metric["metric"], metric["column"], metric["arm_unit"], metric["difference_unit"],
-                metric["control"], metric["treatment"], metric["effect"], 100 * (1 - result["alpha"]),
-                metric["lower"], metric["upper"], metric["floor"], metric["method"], metric["status"],
-            ])
+        writer.writerow([headers[index] for index in columns])
+        writer.writerows([row[index] for index in columns] for row in rows)
 
 
 def _segment_rows(result: dict) -> list[list[str]]:
@@ -482,7 +491,11 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
     batch_note = result["config"].get("batch_note")
     batch_html = f"<p>{escape(batch_note)}</p>" if batch_note else ""
     if "revenue_guardrail" in result:
-        readout = _html_table(_joint_table(result)) + f'<p class="note">{escape(_joint_method_note(result))}</p>'
+        readout = (
+            f'<p class="note">{escape(_joint_unit_note(result))}</p>'
+            + _html_table(_joint_table(result))
+            + f'<p class="note">{escape(_joint_method_note(result))}</p>'
+        )
     else:
         cards = "".join(
             f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
@@ -578,16 +591,15 @@ def write_pdf(result: dict, path: Path) -> None:
     title = result["experiment"]
     doc = SimpleDocTemplate(str(path), pagesize=letter, topMargin=43, bottomMargin=42, leftMargin=47,
                             rightMargin=47, title=f"{title} - executive summary", invariant=1)
-    width = letter[0] - 94
+    frame_padding = 6  # Default padding in the document frame.
+    width = doc.width - 2 * frame_padding
     styles = {
-        "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=29, leading=32, textColor=INK, spaceAfter=9),
-        "deck": ParagraphStyle("deck", fontName="Helvetica", fontSize=11, leading=15, textColor=MUTED, spaceAfter=17),
-        "section": ParagraphStyle("section", fontName="Helvetica-Bold", fontSize=14, leading=17, textColor=INK, spaceBefore=11, spaceAfter=6),
-        "body": ParagraphStyle("body", fontName="Helvetica", fontSize=10, leading=14, textColor=INK, spaceAfter=7),
-        "small": ParagraphStyle("small", fontName="Helvetica", fontSize=8.5, leading=11.5, textColor=MUTED, spaceAfter=5),
-        "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, leading=11, textColor=INK),
-        "card": ParagraphStyle("card", fontName="Helvetica-Bold", fontSize=14, leading=18, textColor=TEAL, alignment=TA_CENTER),
-        "card_label": ParagraphStyle("card_label", fontName="Helvetica", fontSize=8.5, leading=11, textColor=MUTED, alignment=TA_CENTER),
+        "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=18, leading=22, spaceAfter=7),
+        "deck": ParagraphStyle("deck", fontName="Helvetica", fontSize=11, leading=15, spaceAfter=9),
+        "section": ParagraphStyle("section", fontName="Helvetica-Bold", fontSize=12, leading=15, spaceBefore=10, spaceAfter=6),
+        "body": ParagraphStyle("body", fontName="Helvetica", fontSize=10, leading=14, spaceAfter=7),
+        "small": ParagraphStyle("small", fontName="Helvetica", fontSize=8.5, leading=11.5, spaceAfter=5),
+        "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, leading=11),
     }
 
     def paragraph(value: str, style: str = "body") -> Paragraph:
@@ -618,23 +630,17 @@ def write_pdf(result: dict, path: Path) -> None:
         contents = [[paragraph(value, "cell") for value in row] for row in rows]
         widget = Table(contents, colWidths=[width * x for x in proportions], hAlign="LEFT")
         widget.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(PAPER)),
-            ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.HexColor(BORDER)),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.lightgrey),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 6),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
         ]))
         return widget
 
-    def frame(canvas, document) -> None:
-        canvas.setFillColor(colors.HexColor(TEAL))
-        canvas.rect(0, letter[1] - 6, letter[0], 6, fill=1, stroke=0)
-        canvas.setStrokeColor(colors.HexColor(BORDER))
-        canvas.line(47, 33, letter[0] - 47, 33)
-        canvas.setFillColor(colors.HexColor(MUTED))
+    def footer(canvas, document) -> None:
+        canvas.setFillColor(colors.black)
         canvas.setFont("Helvetica", 8)
-        canvas.drawString(47, 20, "EXPERIMENT WORKBENCH / EXECUTIVE SUMMARY")
-        canvas.drawRightString(letter[0] - 47, 20, f"{document.page:02d}")
+        canvas.drawString(document.leftMargin + frame_padding, 20, f"Experiment summary · page {document.page}")
 
     story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
     batch_note = result["config"].get("batch_note")
@@ -643,16 +649,12 @@ def write_pdf(result: dict, path: Path) -> None:
     story.extend([paragraph(decision_heading(result), "section"), paragraph(_decision_detail(result))])
     joint = "revenue_guardrail" in result
     if joint:
-        story += [table(_joint_table(result), (0.22, 0.09, 0.11, 0.11, 0.19, 0.18, 0.10)),
+        story += [paragraph(_joint_unit_note(result), "small"),
+                  table(_joint_table(result), (0.23, 0.09, 0.11, 0.11, 0.18, 0.18, 0.10)),
                   Spacer(1, 5), paragraph(_joint_method_note(result), "small")]
     else:
-        cards = _evidence_cards(result)
-        card = Table([[paragraph(value, "card") for _, value in cards],
-                      [paragraph(label, "card_label") for label, _ in cards]], colWidths=[width / len(cards)] * len(cards))
-        card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
-                                  ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
-                                  ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-        story += [Spacer(1, 7), card, Spacer(1, 11), table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
+        story.extend(paragraph(f"{label} · {value}") for label, value in _evidence_cards(result))
+        story += [table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
     if _internal_trace(result):
         story += [Spacer(1, 5), paragraph(INTERNAL_WARNING, "small")]
     elif _disclosure_note(result):
@@ -688,10 +690,10 @@ def write_pdf(result: dict, path: Path) -> None:
     if "url" in source:
         label = escape(_source_note(result))
         url = escape(source["url"], quote=True)
-        story += [Paragraph(f'Source: <link href="{url}" color="{TEAL}">{label}</link>', styles["small"])]
+        story += [Paragraph(f'Source: <link href="{url}" underline="1">{label}</link>', styles["small"])]
     else:
         story += [paragraph(f"Source: {_source_note(result)}", "small")]
-    doc.build(story, onFirstPage=frame, onLaterPages=frame)
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
 
 
 def write_reports(result: dict, output: Path) -> None:

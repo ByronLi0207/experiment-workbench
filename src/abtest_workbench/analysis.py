@@ -39,16 +39,21 @@ _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 class RevenueGuardrail:
     metric_column: str
     loss_floor: float
+    currency: str = "USD"
 
     def __post_init__(self) -> None:
         column = self.metric_column
         if not isinstance(column, str) or not column.strip() or column.strip().casefold() in {
             "unit_id", "arm", "outcome", "covariate", "segment", "pair_order",
         }:
-            raise ValueError("metric_column must name a separate column with revenue in USD per assigned user")
+            raise ValueError("metric_column must name a separate column with revenue per assigned user")
         floor = self.loss_floor
         if type(floor) not in (int, float) or not -sys.float_info.max <= floor <= 0:
-            raise ValueError("loss_floor must be a finite number at or below 0 in USD per assigned user")
+            raise ValueError("loss_floor must be a finite number at or below 0 in the report currency")
+        currency = self.currency.strip() if isinstance(self.currency, str) else ""
+        if re.fullmatch(r"[A-Za-z]{3}", currency) is None:
+            raise ValueError("currency must be a three-letter code such as USD or CAD")
+        object.__setattr__(self, "currency", currency.upper())
 
 
 @dataclass(frozen=True)
@@ -736,8 +741,9 @@ def _revenue_readout(rows: ExperimentRows, config: ReportConfig, primary: dict, 
     metric = guardrail.metric_column.strip()
     revenue = {
         "metric_column": metric,
-        "unit": "USD per assigned user",
+        "unit": f"{guardrail.currency} per assigned user",
         "loss_floor": guardrail.loss_floor,
+        "interval_method": "Welch",
         "status": "Unavailable",
         "detail": "The revenue interval is withheld because primary inference is unavailable.",
         **dict.fromkeys(("control_mean", "treatment_mean", "effect", "ci_lower", "ci_upper", "p_value")),
@@ -964,6 +970,7 @@ def analyze(
     if config.revenue_guardrail is None:
         public_config.pop("revenue_guardrail")
     else:
+        primary["interval_method"] = "Newcombe"
         optional_results["revenue_guardrail"], decision = _revenue_readout(rows, config, primary, decision)
     if config.batch_note is None:
         public_config.pop("batch_note")
