@@ -47,6 +47,31 @@ Reports: report/index.html, report/executive-summary.pdf, report/results.json
 
 A paired design, where units are matched in pairs and results arrive pair by pair, is also supported. See [examples/paired.json](examples/paired.json) and [docs/runbook.md](docs/runbook.md).
 
+## Analyze a continuous metric
+
+Use one row per randomized unit at the planned end of an independent two-arm test. Verify allocation and outcome coverage first. Include zero revenue for users who spent nothing.
+
+```sh
+abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue
+```
+
+```json
+{
+  "metric_column": "net_revenue",
+  "n_control": 8,
+  "n_treatment": 10,
+  "control_mean": 250.0,
+  "treatment_mean": 300.0,
+  "effect": 50.0,
+  "ci_lower": -337.6270957555788,
+  "ci_upper": 437.6270957555788,
+  "p_value": 0.7874531307099049,
+  "alpha": 0.05
+}
+```
+
+`effect` is treatment minus control in the original units, with a 95% Welch interval by default. The CSV needs `unit_id`, `arm` (`control` or `treatment`), and a numeric metric column. The default metric column is `outcome`.
+
 ## Why the plan is fixed first
 
 ![False-positive rate by number of completed pairs for four decision rules. Testing at every look climbs to about 19%; a single planned test stays near 4%.](docs/figures/false-positive-rates.png)

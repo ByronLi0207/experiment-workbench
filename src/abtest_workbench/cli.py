@@ -18,7 +18,7 @@ from .statistics import plan_sample_size
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abtest-workbench",
-        description="Plan binary experiments and turn randomized-unit exports into decision reports.",
+        description="Plan binary experiments and analyze randomized-unit exports.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -40,6 +40,11 @@ def _parser() -> argparse.ArgumentParser:
         help="include ordered pair evidence in an internal paired report",
     )
     custom.add_argument("--output", type=Path, required=True, help="fresh report bundle directory")
+
+    continuous = commands.add_parser("analyze-continuous", help="estimate a difference in means with a Welch interval")
+    continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
+    continuous.add_argument("--metric-column", default="outcome", help="numeric outcome column (default outcome)")
+    continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
     plan.add_argument("--baseline", type=float, required=True)
@@ -101,6 +106,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.baseline, args.lift, target_power=args.power, alpha=args.alpha, treatment_share=args.treatment_share,
             )
             print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+
+        if args.command == "analyze-continuous":
+            from .continuous import analyze_continuous
+
+            result = analyze_continuous(args.input, args.metric_column, args.alpha)
+            print(json.dumps(result, indent=2, allow_nan=False))
             return 0
 
         if args.command == "demo":
