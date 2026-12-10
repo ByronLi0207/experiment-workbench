@@ -26,6 +26,8 @@ abtest-workbench plan --baseline 0.10 --lift 0.02 \
   --power 0.90 --alpha 0.01 --treatment-share 0.40 --details
 ```
 
+For a conversion lift from 30% to 37.5%, `abtest-workbench plan --baseline 0.30 --lift 0.075` gives 1,246 total units. If revenue has a historical standard deviation of 58 CAD per assigned user and you expect no change, a loss floor of −1 CAD per assigned user leaves a gap of 1 CAD. Use `abtest-workbench plan --sd 58 --mde 1` for a two-sided planning estimate of 105,618 total units. Each command targets 80% power for one metric. The chance of clearing both thresholds also depends on how the estimates are related. At 10,000 eligible assignments a week, the larger estimate means about 11 weeks of enrollment plus follow-up.
+
 ## Analyze a new experiment
 
 Start with the [example report command](../README.md#analyze-a-test) and the files in `examples/`.
