@@ -133,6 +133,30 @@ Export the original shopper key as `unit_id` and the mapped variant as `arm` in 
 
 The two rows appear in `index.html`, `executive-summary.pdf` and `metric-results.csv` in the same folder. Each CSV row includes its own `Check` and the `Overall decision`. If the plan includes `batch_note`, both rows include it as `Batch note`. The CSV omits columns with no values. The plan, input digests, unrounded results and interval methods are in `results.json`. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
 
+### Review a Canadian checkout batch
+
+This [synthetic address autofill example](../examples/canada-checkout-plan.json) has 96 shoppers assigned November 23–29, 2026, with a seven-day follow-up and a December 7 snapshot. The exports keep the source `customer_id` values as `unit_id`. They map the assigned variant to `arm` and set `outcome` to 1 when `purchase_orders_7d` is positive. The plan uses `net_sales_cad_7d`, sales less refunds, with a loss floor of −1.00 CAD per assigned user.
+
+```sh
+abtest-workbench analyze --input examples/canada-checkout-metrics-7d.csv \
+  --config examples/canada-checkout-plan.json \
+  --assignments examples/canada-checkout-assignments.csv --output canada-checkout-report
+```
+
+```text
+Rollout criteria met. The primary interval lower bound is above zero and the revenue guardrail passed.
+Open canada-checkout-report/index.html to review the result and assignment checks.
+```
+
+All 96 shoppers matched, with 48 per arm. The plan uses a 50/50 split and 95% intervals. Rates are in percent. Rate differences, intervals and thresholds are in percentage points. Revenue is in CAD per assigned user.
+
+| Metric | Control | Treatment | Difference | 95% interval | Lower bound must exceed | Check |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| 7-day purchase conversion | 25.00 | 54.17 | +29.17 | 9.61 to 45.82 | 0.00 | Pass |
+| Revenue guardrail | 30.40 | 117.59 | +87.19 | 26.21 to 148.17 | -1.00 | Pass |
+
+To append the two rows to a weekly workbook, open `canada-checkout-report/metric-results.csv`. Use `Experiment` and `Batch note` to identify the snapshot and `Overall decision` to read the rollout decision. The report uses the currency code from the plan and keeps the amounts in the exported currency.
+
 ## Check completed pairs
 
 For paired monitoring, supply the predeclared roster and the completed pairs.

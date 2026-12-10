@@ -2,8 +2,10 @@
 
 import csv
 import json
+from pathlib import Path
 
 import pytest
+from pypdf import PdfReader
 from scipy import stats
 
 from abtest_workbench.cli import main
@@ -105,6 +107,43 @@ def test_passing_revenue_cannot_override_primary_interval(tmp_path):
     assert result["revenue_guardrail"]["status"] == "Pass"
     assert result["decision"]["status"] == "Hold rollout"
     assert "7-day purchase conversion" in result["decision"]["detail"]
+
+
+def test_canadian_checkout_example_keeps_currency_and_batch(tmp_path, capsys):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    code, output = run_checkout(
+        tmp_path,
+        examples / "canada-checkout-metrics-7d.csv",
+        examples / "canada-checkout-assignments.csv",
+        examples / "canada-checkout-plan.json",
+    )
+    assert code == 0
+    conclusion, location = capsys.readouterr().out.splitlines()
+    assert conclusion.startswith("Rollout criteria met.")
+    assert location.startswith(f"Open {output / 'index.html'} ")
+
+    result = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    assert result["assignment_audit"]["status"] == "complete"
+    unit = "CAD per assigned user"
+    assert result["revenue_guardrail"]["unit"] == unit
+    assert unit in (output / "index.html").read_text(encoding="utf-8")
+    assert unit in PdfReader(output / "executive-summary.pdf").pages[0].extract_text()
+
+    with (output / "metric-results.csv").open(encoding="utf-8-sig", newline="") as file:
+        conversion, revenue = csv.DictReader(file)
+    for row in (conversion, revenue):
+        assert row["Experiment"] == "Synthetic address autofill"
+        assert "Snapshot December 7, 2026" in row["Batch note"]
+        assert row["Overall decision"] == "Rollout criteria met"
+        assert row["Check"] == "Pass"
+    assert revenue["Source column"] == "net_sales_cad_7d"
+    assert revenue["Arm value unit"] == revenue["Difference unit"] == unit
+    assert float(revenue["Required lower bound"]) == -1
+    assert float(conversion["Difference"]) == pytest.approx(100 * (26 / 48 - 12 / 48))
+    # R: combine per-arm Wilson bounds, and run t.test with unequal variances on net sales.
+    for row, expected in ((conversion, (9.608012, 45.821114)), (revenue, (26.207777, 148.171806))):
+        bounds = (float(row["Lower bound"]), float(row["Upper bound"]))
+        assert bounds == pytest.approx(expected, abs=1e-5)
 
 
 @pytest.mark.parametrize(

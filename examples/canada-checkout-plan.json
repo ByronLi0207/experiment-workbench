@@ -1,0 +1,18 @@
+{
+  "experiment": "Synthetic address autofill",
+  "metric": "7-day purchase conversion",
+  "baseline_rate": 0.24,
+  "absolute_lift": 0.28,
+  "treatment_share": 0.5,
+  "target_power": 0.8,
+  "alpha": 0.05,
+  "srm_alpha": 0.01,
+  "planned_total": 96,
+  "design": "independent",
+  "batch_note": "Assigned November 23-29, 2026 (PT). 7-day follow-up. Snapshot December 7, 2026 (PT).",
+  "revenue_guardrail": {
+    "metric_column": "net_sales_cad_7d",
+    "loss_floor": -1.0,
+    "currency": "CAD"
+  }
+}
