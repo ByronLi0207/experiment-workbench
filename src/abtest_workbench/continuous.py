@@ -6,6 +6,7 @@ import csv
 import math
 import re
 from collections import defaultdict
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from statistics import stdev
@@ -20,9 +21,10 @@ from .analysis import (
 )
 
 _NUMBER = re.compile(
-    r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?"
+    r"[+-]?(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?"
     r"|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
 )
+_SWAP_SEPARATORS = str.maketrans(".,", ",.")
 
 
 def _csv_rows(path: Path, handle: TextIO) -> Iterator[tuple[int, list[str]]]:
@@ -39,26 +41,33 @@ def _csv_rows(path: Path, handle: TextIO) -> Iterator[tuple[int, list[str]]]:
             yield line, row
 
 
-def _metric_value(text: str, path: Path, line: int, column: str) -> float:
+def _metric_value(
+    text: str, path: Path, line: int, column: str, number_format: Optional[str],
+) -> float | Fraction:
     if not text:
         raise _csv_error(
             path, line, column, "missing metric value. Restore the value from the source export."
         )
-    if _NUMBER.fullmatch(text):
-        value = float(text.replace(",", ""))
+    normalized = text.translate(_SWAP_SEPARATORS) if number_format == "decimal-comma" else text
+    if _NUMBER.fullmatch(normalized):
+        normalized = normalized.replace(",", "")
+        value = float(normalized)
         if math.isfinite(value):
-            return value
+            # Keep the source digits where floats cannot distinguish consecutive integers.
+            return Fraction(Decimal(normalized)) if abs(value) >= 2**53 else value
     raise _csv_error(
-        path, line, column, "expected a finite number "
-        '(quote US thousands separators, e.g. "1,250.00")'
+        path, line, column, "expected a finite number. For thousands separators, use 1 to 3 digits with "
+        "no leading zero in the first group and exactly three digits in each later group. "
+        'Use a decimal point and quote values with commas, as in "1,250.00". '
+        "For exports with decimal commas, use --number-format decimal-comma."
     )
 
 
 def _load_arms(
-    path: Path, metric: str, *, track_assignments: bool,
+    path: Path, metric: str, *, number_format: Optional[str], track_assignments: bool,
     duplicates: Optional[dict[str, ValueError]],
-) -> tuple[list[float], list[float], Optional[AssignmentRows]]:
-    by_arm: tuple[list[float], list[float]] = ([], [])
+) -> tuple[list[float | Fraction], list[float | Fraction], Optional[AssignmentRows]]:
+    by_arm: tuple[list[float | Fraction], list[float | Fraction]] = ([], [])
     seen: set[str] = set()
     unit_ids, treatments = [], []
     with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -85,7 +94,7 @@ def _load_arms(
                 )
             assignment = {name: row[columns[name]] for name in ("unit_id", "arm")}
             unit_id, arm = _assignment_row(assignment, path, line, seen, duplicates)
-            by_arm[arm].append(_metric_value(row[columns[metric]].strip(), path, line, metric))
+            by_arm[arm].append(_metric_value(row[columns[metric]].strip(), path, line, metric, number_format))
             if track_assignments:
                 unit_ids.append(unit_id)
                 treatments.append(arm)
@@ -95,7 +104,7 @@ def _load_arms(
     return by_arm[0], by_arm[1], observed
 
 
-def _exact_mean(values: list[float]) -> Fraction:
+def _exact_mean(values: list[float | Fraction]) -> Fraction:
     # Group by denominator to keep the calculation exact without a Fraction per row.
     numerators: dict[int, int] = defaultdict(int)
     for value in values:
@@ -105,22 +114,30 @@ def _exact_mean(values: list[float]) -> Fraction:
     return total / len(values)
 
 
-def _standard_error(values: list[float]) -> float:
+def _standard_error(values: list[float | Fraction]) -> float:
     # Power-of-two scaling keeps the variance representable on Python 3.9.
     _, exponent = math.frexp(max(map(abs, values)))
-    scaled = (math.ldexp(value, -exponent) for value in values)
+    if any(isinstance(value, Fraction) for value in values):
+        # Subtract the offset before converting to floats so that small differences survive.
+        center = Fraction(values[0])
+        scale = Fraction(2) ** -exponent
+        scaled = (float((Fraction(value) - center) * scale) for value in values)
+    else:
+        scaled = (math.ldexp(value, -exponent) for value in values)
     return math.ldexp(stdev(scaled) / math.sqrt(len(values)), exponent)
 
 
 def analyze_continuous(
     path: Path, metric_column: str = "outcome", alpha: float = .05, *,
     assignments: Optional[Path] = None, treatment_share: float = .5,
-    reconciliation_output: Optional[Path] = None,
+    reconciliation_output: Optional[Path] = None, number_format: Optional[str] = None,
 ) -> dict:
     """Return the absolute difference in means and two-sided Welch inference."""
     metric = metric_column.strip().casefold()
     if not metric or metric in {"unit_id", "arm"}:
         raise ValueError("metric column must be distinct from unit_id and arm and cannot be blank")
+    if number_format not in {None, "decimal-point", "decimal-comma"}:
+        raise ValueError("number-format must be decimal-point or decimal-comma")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
     if not 0 < treatment_share < 1:
@@ -132,7 +149,8 @@ def analyze_continuous(
         raise ValueError("alpha is too small for a two-sided Welch test. Use a larger alpha.")
     outcome_duplicates = {} if reconciliation_output is not None else None
     control, treatment, observed = _load_arms(
-        path, metric, track_assignments=assignments is not None, duplicates=outcome_duplicates,
+        path, metric, number_format=number_format, track_assignments=assignments is not None,
+        duplicates=outcome_duplicates,
     )
     n_control, n_treatment = len(control), len(treatment)
     audit_fields = {}

@@ -8,6 +8,12 @@ import numpy as np
 from scipy import special, stats
 
 
+SPARSE_PLANNING_WARNING = (
+    "Sparse planning cells make the normal approximation unreliable. "
+    "Consider exact or simulation-based planning."
+)
+
+
 class InsufficientCupedSample(ValueError):
     """The pilot or held-out evaluation lacks two rows in an arm."""
 
@@ -277,8 +283,15 @@ def pooled_score_p_value(successes_control, successes_treatment, n_control, n_tr
         raise ValueError("arm sizes must be positive and successes within each arm size")
     pooled = (c + t) / (nc + nt)
     se = np.sqrt(pooled * (1 - pooled) * (1 / nc + 1 / nt))
-    z = np.divide(t / nt - c / nc, se, out=np.zeros_like(se), where=se > 0)
-    return 2 * stats.norm.sf(np.abs(z))
+    z = np.abs(np.divide(t / nt - c / nc, se, out=np.zeros_like(se), where=se > 0))
+    p_value = 2 * stats.norm.sf(z)
+    underflow = p_value == 0
+    if np.any(underflow):
+        # The one-sided tail can underflow before the two-sided p-value does.
+        p_value = np.asarray(p_value)
+        p_value[underflow] = np.exp(math.log(2) + special.log_ndtr(-z[underflow]))
+        return p_value[()]
+    return p_value
 
 
 def _wilson(rate, size, z):

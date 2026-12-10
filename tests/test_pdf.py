@@ -1,15 +1,28 @@
 import numpy as np
+import pytest
 from pypdf import PdfReader
 
 from abtest_workbench.analysis import AssignmentRows, ExperimentRows, ReportConfig, analyze
 from abtest_workbench.report import write_pdf
 
 
-def test_pdf_preserves_chinese_labels(tmp_path):
-    experiment = "\u7ed3\u8d26\u9875\u5730\u5740\u81ea\u52a8\u586b\u5145"
-    metric = "\u4e03\u65e5\u4ed8\u6b3e\u8f6c\u5316\u7387"
-    control = "A/B & \u5bf9\u7167\u7ec4"
-    treatment = "\u5b9e\u9a8c\u7ec4"
+@pytest.mark.parametrize(("experiment", "metric", "control", "treatment"), [
+    pytest.param(
+        "\u7ed3\u8d26\u9875\u5730\u5740\u81ea\u52a8\u586b\u5145",
+        "\u4e03\u65e5\u4ed8\u6b3e\u8f6c\u5316\u7387",
+        "A/B & \u5bf9\u7167\u7ec4",
+        "\u5b9e\u9a8c\u7ec4",
+        id="chinese",
+    ),
+    pytest.param(
+        "\u30c1\u30a7\u30c3\u30af\u30a2\u30a6\u30c8",
+        "\u041e\u043f\u043b\u0430\u0442\u0430",
+        "A/B & \u30c6\u30b9\u30c8",
+        "\u0422\u0435\u0441\u0442",
+        id="japanese-and-cyrillic",
+    ),
+])
+def test_pdf_preserves_international_labels(tmp_path, experiment, metric, control, treatment):
     units = np.array([f"unit-{index}" for index in range(40)])
     arms = np.repeat([0, 1], 20)
     rows = ExperimentRows(units, arms, np.tile([0, 1], 20))

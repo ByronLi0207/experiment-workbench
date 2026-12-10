@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 from html import escape
+from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
@@ -15,7 +17,10 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.pdfmetrics import getRegisteredFontNames, registerFont
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from .statistics import SPARSE_PLANNING_WARNING
 
 INK = "#142735"
 MUTED = "#465b6b"
@@ -250,7 +255,7 @@ def _planning_note(result: dict) -> str:
     )
     note += f" Smallest expected arm-by-outcome cell: {plan['min_expected_cell']:.3g}."
     if plan["sparse"]:
-        note += " Sparse planning cells make the normal approximation unreliable. Consider exact or simulation-based planning."
+        note += f" {SPARSE_PLANNING_WARNING}"
     if result["design"] == "randomized_pairs":
         note += " This independent-arm calculation is a planning reference. Paired monitoring requires a design-specific power simulation."
     return note
@@ -413,6 +418,13 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
             f"<p>Exact binomial p-value {escape(_prob(srm['p_value']))} at a {_rate(srm['alpha'])} threshold.</p></details>"
         )
 
+    adjustment = ""
+    if result["cuped_status"]["status"] != "not_requested":
+        adjustment = (
+            '<section class="section"><h2>Did adjustment increase precision?</h2>'
+            f'<p>{escape(_cuped_note(result))}</p></section>'
+        )
+
     monitoring = ""
     if result["design"] == "randomized_pairs":
         monitoring = f'<section class="section"><h2>Paired monitoring</h2><p>{escape(_sequence_note(result))}</p></section>'
@@ -447,7 +459,7 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 <section class="section decision {escape(decision["tone"])}"><h2>{escape(decision_heading(result))}</h2><p>{escape(_decision_detail(result))}</p>
 <div class="stats">{cards}</div>{_html_table(_observed_rows(result))}{disclosure_html}</section>
 <div class="grid"><section class="section"><h2>Allocation check</h2><p>{escape(_allocation_note(result))}</p>{allocation_details}</section>
-<section class="section"><h2>Did adjustment increase precision?</h2><p>{escape(_cuped_note(result))}</p></section></div>
+{adjustment}</div>
 {segments}
 {monitoring}
 {trace}
@@ -478,14 +490,27 @@ def write_pdf(result: dict, path: Path) -> None:
 
     def paragraph(value: str, style: str = "body") -> Paragraph:
         paragraph_style = styles[style]
-        if any("\u4e00" <= char <= "\u9fff" for char in value):
-            font = "STSong-Light"
-            if font not in getRegisteredFontNames():
-                registerFont(UnicodeCIDFont(font))
+        cjk_font = None
+        if re.search(r"[\u3040-\u30ff\uff66-\uff9f]", value):
+            cjk_font = "HeiseiKakuGo-W5"
+        elif any("\u4e00" <= char <= "\u9fff" for char in value):
+            cjk_font = "STSong-Light"
+        if cjk_font:
+            if cjk_font not in getRegisteredFontNames():
+                registerFont(UnicodeCIDFont(cjk_font))
             paragraph_style = ParagraphStyle(
-                f"{style}-cjk", parent=paragraph_style, fontName=font, wordWrap="CJK",
+                f"{style}-cjk", parent=paragraph_style, fontName=cjk_font, wordWrap="CJK",
             )
-        return Paragraph(escape(value), paragraph_style)
+        markup = escape(value)
+        cyrillic = r"([\u0400-\u052f]+)"
+        if re.search(cyrillic, value):
+            font = "DejaVuSans-Bold" if styles[style].fontName == "Helvetica-Bold" else "DejaVuSans"
+            if font not in getRegisteredFontNames():
+                # Use the bundled font without importing the optional chart renderer.
+                font_path = distribution("matplotlib").locate_file(f"matplotlib/mpl-data/fonts/ttf/{font}.ttf")
+                registerFont(TTFont(font, str(font_path)))
+            markup = re.sub(cyrillic, rf'<font name="{font}">\1</font>', markup)
+        return Paragraph(markup, paragraph_style)
 
     def table(rows: list[list[str]], proportions: tuple[float, ...]) -> Table:
         contents = [[paragraph(value, "cell") for value in row] for row in rows]
@@ -523,7 +548,8 @@ def write_pdf(result: dict, path: Path) -> None:
     elif _disclosure_note(result):
         story += [Spacer(1, 5), paragraph(_disclosure_note(result), "small")]
     story += [paragraph("Allocation check", "section"), paragraph(_allocation_note(result))]
-    story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
+    if result["cuped_status"]["status"] != "not_requested":
+        story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
     rows = _segment_rows(result)
     if result["segments"] is not None:
         story += [paragraph("Exploratory segment effects", "section")]
@@ -537,7 +563,7 @@ def write_pdf(result: dict, path: Path) -> None:
     if result["design"] == "randomized_pairs":
         story += [paragraph("Paired monitoring", "section"), paragraph(_sequence_note(result))]
     if not result["archival"]:
-        story += [paragraph("Sample-size planning", "section"), paragraph(_planning_note(result))]
+        story += [paragraph("How many units for the next test?", "section"), paragraph(_planning_note(result))]
     if result["archival"]:
         story += [paragraph("Decision scope", "section")]
         story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]

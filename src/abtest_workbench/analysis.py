@@ -146,7 +146,12 @@ def _input_csv(
     path: Path, required: set[str], *, excluded: Optional[str] = None,
 ) -> tuple[bytes, set[str], Iterator[tuple[int, dict[str, str]]]]:
     payload = path.read_bytes()
-    reader = csv.reader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True, skipinitialspace=True)
+    source_text = payload.decode("utf-8-sig")
+    has_nul = "\x00" in source_text
+    # Older CSV readers reject NUL before we can name its column. Strict UTF-8 cannot contain this surrogate.
+    if has_nul:
+        source_text = source_text.replace("\x00", "\udc00")
+    reader = csv.reader(io.StringIO(source_text, newline=""), strict=True, skipinitialspace=True)
 
     def records() -> Iterator[tuple[int, list[str]]]:
         while True:
@@ -157,6 +162,8 @@ def _input_csv(
                 raise ValueError(f"{path.name}: CSV line {line}: {error}. Check quoted fields.") from error
             if row is None:
                 return
+            if has_nul:
+                row = [cell.replace("\udc00", "\x00") for cell in row]
             if row and (len(row) > 1 or row[0].strip()):
                 yield line, row
 
@@ -195,6 +202,8 @@ def _assignment_row(
     unit_id, arm = row["unit_id"].strip(), row["arm"].strip().casefold()
     if not unit_id:
         raise _csv_error(path, line, "unit_id", "enter the randomized unit's ID")
+    if "\x00" in unit_id:
+        raise _csv_error(path, line, "unit_id", "NUL byte in ID. Restore the ID from the source export.")
     if unit_id in seen_ids:
         error = _csv_error(path, line, "unit_id", "duplicate unit_id. Keep one row per randomized unit.")
         if duplicates is None:
@@ -414,6 +423,9 @@ def write_reconciliation(
     *, outcome_duplicates: dict[str, ValueError], assignment_duplicates: dict[str, ValueError],
 ) -> bool:
     """Write any per-unit differences to a new private file, then report any duplicate input error."""
+    existing_path = f"{path} already exists. Choose a new path for --reconciliation-output."
+    if os.path.lexists(path):
+        raise ValueError(existing_path)
     comparison = _compare_assignments(rows, assignments)
     assigned_duplicates = _duplicate_arms(assignments, assignment_duplicates)
     observed_duplicates = _duplicate_arms(rows, outcome_duplicates)
@@ -440,7 +452,7 @@ def write_reconciliation(
     try:
         handle = open(path, "x", encoding="utf-8", newline="", opener=private_file)
     except FileExistsError as error:
-        raise ValueError(f"{path} already exists. Choose a new path for --reconciliation-output.") from error
+        raise ValueError(existing_path) from error
     try:
         with handle:
             writer = csv.writer(handle)

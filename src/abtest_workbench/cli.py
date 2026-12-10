@@ -15,11 +15,29 @@ from .analysis import (
     load_paired_roster_csv, read_config, write_reconciliation,
 )
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
-from .statistics import plan_continuous_sample_size, plan_sample_size
+from .statistics import SPARSE_PLANNING_WARNING, plan_continuous_sample_size, plan_sample_size
+
+
+_NO_RECONCILIATION_CSV = "No assignment differences found. No reconciliation CSV was written."
+
+
+class _StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        seen = vars(namespace).setdefault("_seen_options", set())
+        if self.dest in seen:
+            raise argparse.ArgumentError(self, "specify this option only once")
+        seen.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def add_argument(self, *args, **kwargs):
+        kwargs.setdefault("action", _StoreOnce)
+        return super().add_argument(*args, **kwargs)
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="abtest-workbench",
         description="Plan and analyze A/B tests with binary or continuous outcomes.",
     )
@@ -47,6 +65,10 @@ def _parser() -> argparse.ArgumentParser:
     continuous = commands.add_parser("analyze-continuous", help="estimate a difference in means with a Welch interval")
     continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
     continuous.add_argument("--metric-column", default="outcome", help="numeric outcome column (default outcome)")
+    continuous.add_argument(
+        "--number-format", choices=("decimal-point", "decimal-comma"),
+        help='use decimal-point for "1,250.00" or decimal-comma for "1.250,00"',
+    )
     continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
     continuous.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger")
     continuous.add_argument("--treatment-share", type=float, help="expected treatment share with --assignments (default 0.5)")
@@ -118,6 +140,8 @@ def _plan(args: argparse.Namespace) -> None:
         print(json.dumps(plan, indent=2 if is_binary else None, sort_keys=True, allow_nan=False))
         return
     print(f"Plan for {plan['total_sample']:,} units ({plan['n_control']:,} control, {plan['n_treatment']:,} treatment).")
+    if is_binary and plan["sparse"]:
+        print(SPARSE_PLANNING_WARNING)
     if args.config_output is not None:
         print(f"Use {args.config_output} with analyze --config.")
     elif is_binary:
@@ -184,20 +208,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = analyze_continuous(
                 args.input, args.metric_column, args.alpha, assignments=args.assignments,
                 treatment_share=.5 if args.treatment_share is None else args.treatment_share,
-                reconciliation_output=args.reconciliation_output,
+                reconciliation_output=args.reconciliation_output, number_format=args.number_format,
             )
             if args.details:
                 print(json.dumps(result, indent=2, allow_nan=False))
             elif "decision" in result:
                 decision = result["decision"]
                 print(f"{decision['status']}. {decision['detail']}")
-                if args.reconciliation_output is not None and result["assignment_audit"]["status"] != "complete":
-                    print(f"Reconciliation differences saved to {args.reconciliation_output}.")
             else:
                 print(f"Estimated average difference in {result['metric_column']}: {result['effect']:+.4g} (treatment minus control).")
                 confidence = 100 * (1 - result["alpha"])
                 print(f"{confidence:g}% confidence interval: {result['ci_lower']:.4g} to {result['ci_upper']:.4g}.")
                 print(f"Analyzed {result['n_control']:,} control and {result['n_treatment']:,} treatment rows. Use --details for JSON.")
+            if args.reconciliation_output is not None:
+                if result["assignment_audit"]["status"] == "complete":
+                    print(_NO_RECONCILIATION_CSV, file=sys.stderr if args.details else sys.stdout)
+                elif not args.details:
+                    print(f"Reconciliation differences saved to {args.reconciliation_output}.")
             return 0
 
         if args.command == "demo":
@@ -244,6 +271,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         if reconciliation_written:
             print(f"Reconciliation differences saved to {args.reconciliation_output}.")
+        elif args.command == "analyze" and args.reconciliation_output is not None:
+            print(_NO_RECONCILIATION_CSV)
         return 0
     except (OSError, ValueError, csv.Error) as error:
         print(f"abtest-workbench: {error}", file=sys.stderr)

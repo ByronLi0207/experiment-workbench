@@ -90,6 +90,21 @@ def test_assignment_ledger_rejects_duplicate_ids(tmp_path):
         load_assignment_csv(path)
 
 
+@pytest.mark.parametrize(
+    ("load", "columns", "values"),
+    [
+        (load_experiment_csv, "outcome", "0"),
+        (load_assignment_csv, "cohort", "mobile"),
+        (load_paired_roster_csv, "pair_order", "1"),
+    ],
+)
+def test_csv_rejects_nul_in_unit_id_before_numpy_conversion(tmp_path, load, columns, values):
+    path = tmp_path / "export.csv"
+    path.write_bytes(f"arm,unit_id,{columns}\r\n\r\ncontrol,checkout-0001\x00,{values}\r\n".encode("utf-8"))
+    with pytest.raises(ValueError, match=r"export\.csv: CSV line 3, column unit_id: .*NUL.*source export"):
+        load(path)
+
+
 def test_binary_csv_accepts_spreadsheet_export(tmp_path):
     path = tmp_path / "outcomes.csv"
     csv_bytes = (

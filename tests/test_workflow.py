@@ -87,6 +87,32 @@ def test_binary_plan_config_applies_analysis_minimum_and_protects_existing_file(
     assert config.read_text(encoding="utf-8") == saved
 
 
+def test_sparse_plan_cli_warns_before_using_saved_plan(tmp_path, capsys):
+    config = tmp_path / "rare.json"
+    assert main(["plan", "--baseline", "0.001", "--lift", "0.010", "--config-output", str(config)]) == 0
+    summary = capsys.readouterr().out
+    assert "Plan for 1,871 units" in summary
+    warning = "Sparse planning cells make the normal approximation unreliable."
+    assert warning in summary
+    assert summary.index(warning) < summary.index("with analyze --config")
+
+    assert main(["plan", "--baseline", "0.001", "--lift", "0.010", "--details"]) == 0
+    assert json.loads(capsys.readouterr().out)["sparse"] is True
+
+
+@pytest.mark.parametrize("repeat", [("--power", "0.80"), ("--power=0.80",), ("--pow", "0.80")])
+def test_plan_cli_rejects_repeated_scalar_option(tmp_path, capsys, repeat):
+    config = tmp_path / "twice.json"
+    with pytest.raises(SystemExit) as error:
+        main([
+            "plan", "--baseline", "0.10", "--lift", "0.02", "--power", "0.90",
+            *repeat, "--config-output", str(config),
+        ])
+    assert error.value.code == 2
+    assert "--power" in capsys.readouterr().err
+    assert not config.exists()
+
+
 def test_independent_decision_and_public_bundle(tmp_path):
     rows = [
         (f"c{index}", "control", int(index < 20)) for index in range(200)
@@ -102,9 +128,12 @@ def test_independent_decision_and_public_bundle(tmp_path):
     html = (output / "index.html").read_text(encoding="utf-8")
     assert "A/B &lt;checkout&gt;" in html
     assert "+12.50 pp" in html
+    assert "Did adjustment increase precision?" not in html
     pages = PdfReader(output / "executive-summary.pdf").pages
     assert "+12.50 pp" in pages[0].extract_text()
-    assert "Sample-size planning" in "\n".join(page.extract_text() for page in pages)
+    pdf = "\n".join(page.extract_text() for page in pages)
+    assert "Variance reduction" not in pdf
+    assert "How many units for the next test?" in pdf
 
 
 @pytest.fixture
@@ -394,6 +423,40 @@ def test_reconciliation_export_keeps_unit_ids_out_of_reports(tmp_path, capsys):
     assert not output.exists()
 
 
+def test_continuous_reconciliation_requires_fresh_path_even_without_differences(tmp_path, capsys):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    differences = tmp_path / "reconciliation.csv"
+    options = ["analyze-continuous", "--metric-column", "net_revenue"]
+    assert main([
+        *options, "--input", str(examples / "reconciliation-outcomes.csv"), "--reconciliation-output", str(differences),
+        "--assignments", str(examples / "reconciliation-assignments.csv"),
+    ]) == 0
+    original = differences.read_bytes()
+    assert b"acct-208,arm_mismatch,treatment,control" in original
+    capsys.readouterr()
+
+    data = examples / "revenue-per-user.csv"
+    ledger = tmp_path / "clean.csv"
+    with data.open(encoding="utf-8", newline="") as source, ledger.open("w", encoding="utf-8", newline="") as target:
+        csv.writer(target).writerows(row[:2] for row in csv.reader(source))
+    arguments = [*options, "--input", str(data), "--assignments", str(ledger)]
+    assert main([*arguments, "--reconciliation-output", str(differences)]) == 2
+    assert "reconciliation.csv already exists. Choose a new path for --reconciliation-output." in capsys.readouterr().err
+    assert differences.read_bytes() == original
+
+    fresh = tmp_path / "fresh.csv"
+    arguments += ["--reconciliation-output", str(fresh)]
+    assert main(arguments) == 0
+    assert "No assignment differences found. No reconciliation CSV was written." in capsys.readouterr().out
+    assert not fresh.exists()
+
+    assert main([*arguments, "--details"]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out)["effect"] == 50
+    assert "No assignment differences found. No reconciliation CSV was written." in output.err
+    assert not fresh.exists()
+
+
 def test_duplicate_reconciliation_exports_one_row_per_unit_before_rejecting(tmp_path, capsys):
     data = tmp_path / "outcomes.csv"
     data.write_bytes(b"unit_id,arm,outcome\r\nshared,control,1\r\n\r\nshared,treatment,0\r\n")
@@ -488,6 +551,27 @@ def test_sparse_planning_warning_is_visible(tmp_path):
     for rendered in (html, pdf):
         assert "Smallest expected arm-by-outcome cell" in rendered
         assert "Sparse planning cells" in rendered
+
+
+def test_underflowed_score_tail_does_not_cross_tiny_alpha(tmp_path):
+    rows = [
+        (f"{arm}-{index}", arm, int(index < events))
+        for arm, events in (("control", 78), ("treatment", 922))
+        for index in range(1000)
+    ]
+    data = export(tmp_path, rows)
+    config = config_for(tmp_path, planned_total=len(rows), absolute_lift=.2, alpha=1e-320)
+    assignments = tmp_path / "ultra-ledger.csv"
+    with assignments.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(("unit_id", "arm"))
+        writer.writerows((unit_id, arm) for unit_id, arm, _ in rows)
+
+    code, output = run(tmp_path, data, config, extra=("--assignments", str(assignments)))
+    assert code == 0
+    result = results_at(output)
+    assert result["primary"]["p_value"] == pytest.approx(9.145011392767e-312, rel=1e-10, abs=0)
+    assert result["decision"]["status"] == "Inconclusive at the planned horizon"
 
 
 def test_shareable_bundle_omits_suppressed_segment_reference(tmp_path):

@@ -17,6 +17,7 @@ Use experiment-plan.json with analyze --config.
 
 `--config-output` saves a new file for `analyze --config` with the planned total and its assumptions. Use it for a binary test with a positive target lift. The defaults are 80% power, a 5% two-sided level and a 50/50 split. `--power`, `--alpha` and `--treatment-share` change them. Use `--details` for the numerical planning summary as JSON.
 If the config file already exists, the command exits with code 2.
+If expected counts are sparse, the terminal summary warns that the normal approximation is unreliable.
 
 To change the power, significance level and treatment share, run this command.
 
@@ -171,6 +172,8 @@ Analyzed 8 control and 10 treatment rows. Use --details for JSON.
 
 The effect is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
 
+By default, commas group thousands and a point marks decimals, as in the quoted CSV values `"1,250"` and `"1,250.5"`. Use `--number-format decimal-comma` for exports with values like `"1.250,00"`.
+
 ## Export assignment differences
 
 Run from the cloned repository root. This synthetic checkout export has a missing outcome, a wrong arm, and an ID outside the assignment ledger.
@@ -188,7 +191,7 @@ Reconciliation differences saved to reconciliation.csv.
 
 The ledger needs `unit_id,arm`. Use `--treatment-share` for a planned split other than 50/50. With the ledger, continuous analysis holds for any missing or mismatched outcome or a flagged allocation check. `--details` includes the allocation test and the fraction of IDs with an outcome for each assigned arm.
 
-The private CSV has `unit_id,issue,assigned_arm,observed_arm`, one row per affected ID. Multiple issues or arms use `|` as a separator. The command writes only when it finds unit differences and requires a new file path.
+The private CSV has `unit_id,issue,assigned_arm,observed_arm`, one row per affected ID. Multiple issues or arms use `|` as a separator. Always choose a new file path. When the assignments match, the command reports that no CSV was written. With `analyze-continuous --details`, this notice goes to standard error.
 
 Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or `--pair-roster`. The paired check covers the observed prefix and includes order differences. Duplicate IDs still return code 2 after writing the differences.
 

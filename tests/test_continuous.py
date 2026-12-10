@@ -55,6 +55,38 @@ def test_revenue_export_matches_welch_reference(tmp_path, capsys):
     assert_welch(result, [1250.50, 0, -37.75], [2500.25, -1050.10, 350, 925.25], 0.1)
 
 
+def test_valid_thousands_groups_are_read_by_default(tmp_path, capsys):
+    csv_text = (
+        'unit_id,arm,outcome\nc1,control,"1,250"\nc2,control,"12,480"\n'
+        't1,treatment,"-1,250.5"\nt2,treatment,"+123,450"\nt3,treatment,"1,200,000.05"\n'
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 0
+    assert output.err == ""
+    assert_welch(json.loads(output.out), [1250, 12480], [-1250.5, 123450, 1200000.05], .05)
+
+
+@pytest.mark.parametrize("amount", ["0,125", "01,250.5", "1,25", "12,34,567", "1,2345", "1,2"])
+def test_invalid_thousands_groups_report_location_and_format(tmp_path, capsys, amount):
+    csv_text = f'unit_id,arm,outcome\nc1,control,"{amount}"\nc2,control,0\nt1,treatment,1\nt2,treatment,2\n'
+    for options in ((), ("--number-format", "decimal-point")):
+        code, output = run_analysis(tmp_path, capsys, csv_text, *options)
+        assert code == 2
+        assert output.out == ""
+        assert "export.csv: CSV line 2, column outcome:" in output.err
+        assert "no leading zero" in output.err
+        assert "three digits" in output.err
+        assert "--number-format decimal-comma" in output.err
+
+
+def test_explicit_decimal_comma_reads_fractional_values(tmp_path, capsys):
+    csv_text = 'unit_id,arm,outcome\nc1,control,"0,125"\nc2,control,"0,375"\nt1,treatment,1\nt2,treatment,2\n'
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--number-format", "decimal-comma")
+    assert code == 0
+    assert output.err == ""
+    assert json.loads(output.out)["effect"] == 1.25
+
+
 def test_reconciled_continuous_export_accepts_dirty_csv_and_matches_welch(tmp_path, capsys):
     ledger = tmp_path / "ledger.csv"
     ledger.write_bytes((
@@ -73,7 +105,7 @@ def test_reconciled_continuous_export_accepts_dirty_csv_and_matches_welch(tmp_pa
         "--assignments", str(ledger), "--reconciliation-output", str(differences),
     )
     assert code == 0
-    assert output.err == ""
+    assert output.err == "No assignment differences found. No reconciliation CSV was written.\n"
     result = json.loads(output.out)
     assert_welch(result, [1250.50, 0], [2500.25, 350], 0.05)
     audit = result["assignment_audit"]
@@ -231,6 +263,27 @@ def test_welch_effect_retains_small_differences_at_large_offset(tmp_path, capsys
     result = json.loads(output.out)
     assert result["effect"] == 1
     assert result["p_value"] == pytest.approx(.5)
+
+
+def test_welch_retains_integer_differences_below_float_spacing(tmp_path, capsys):
+    base = 1_700_000_000_000_000_000
+    control = [0, 12, 15, 256]
+    treatment = [value + 10 for value in control]
+    csv_text = "unit_id,arm,cost\n" + "".join(
+        f"{arm}{index},{arm},{base + value}\n"
+        for arm, values in (("control", control), ("treatment", treatment))
+        for index, value in enumerate(values)
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--metric-column", "cost")
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    reference = stats.ttest_ind(treatment, control, equal_var=False)
+    interval = reference.confidence_interval()
+    assert result["effect"] == 10
+    assert result["p_value"] == pytest.approx(reference.pvalue)
+    assert result["ci_lower"] == pytest.approx(interval.low)
+    assert result["ci_upper"] == pytest.approx(interval.high)
 
 
 @pytest.mark.parametrize(("scale", "alpha"), [(1e200, .05), (1.6e308, .9), (1e-200, .05)])

@@ -36,7 +36,7 @@ The report also includes `executive-summary.pdf` and `results.json`.
 
 ![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](docs/figures/sample-report-preview.png)
 
-Preview from the historical email experiment. See the [HTML sample](sample/sample-report.html) or the [PDF summary](sample/executive-summary.pdf).
+Preview from the historical email experiment. On the [HTML sample's file page](sample/sample-report.html), choose **Download raw file** and open it in a browser. You can also open the [PDF summary](sample/executive-summary.pdf).
 
 ## More commands
 
@@ -57,7 +57,8 @@ See the [runbook](docs/runbook.md) for more planning options, private pair trace
 - Use `outcome` values `0` or `1` for conversion, or a numeric metric column for an average.
 - For CUPED, include a pre-experiment `covariate` and set `pilot_share` in the plan. `segment` is optional.
 - For fixed-horizon inference, save the planned outcome count as `planned_total` in the JSON plan.
-- CSV headers and arm values ignore case and outer spaces. Quote numbers with thousands separators and fill all required cells.
+- CSV headers and arm values ignore case and outer spaces. Quote numbers containing commas and fill all required cells.
+- For continuous metrics, use a decimal point or [choose the number format](docs/runbook.md#plan-and-analyze-an-average).
 
 See the [runbook](docs/runbook.md#analyze-a-new-experiment) for CSV and plan fields.
 
