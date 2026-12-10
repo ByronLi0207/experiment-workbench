@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from . import __version__
-from .analysis import ExperimentRows, ReportConfig, analyze, load_experiment_csv, read_config
+from .analysis import MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze, load_experiment_csv, read_config
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
 from .statistics import plan_continuous_sample_size, plan_sample_size
 
@@ -18,13 +18,13 @@ from .statistics import plan_continuous_sample_size, plan_sample_size
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abtest-workbench",
-        description="Plan binary experiments and analyze randomized-unit exports.",
+        description="Plan and analyze A/B tests with binary or continuous outcomes.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    demo = commands.add_parser("demo", help="reproduce the Hillstrom analysis and monitoring benchmarks")
-    demo.add_argument("--output", type=Path, default=Path("output/demo"), help="report bundle directory")
+    demo = commands.add_parser("demo", help="rebuild the historical email experiment report")
+    demo.add_argument("--output", type=Path, default=Path("output/demo"), help="new output directory")
     demo.add_argument("--cache", type=Path, default=Path(".cache"), help="directory for the pinned publisher CSV")
     demo.add_argument("--offline", action="store_true", help="require an existing verified publisher CSV")
     demo.add_argument("--replications", type=int, default=4000, help="replications per scenario (default 4000)")
@@ -39,12 +39,13 @@ def _parser() -> argparse.ArgumentParser:
         "--include-pair-trace", action="store_true",
         help="include ordered pair evidence in an internal paired report",
     )
-    custom.add_argument("--output", type=Path, required=True, help="fresh report bundle directory")
+    custom.add_argument("--output", type=Path, required=True, help="new output directory")
 
     continuous = commands.add_parser("analyze-continuous", help="estimate a difference in means with a Welch interval")
     continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
     continuous.add_argument("--metric-column", default="outcome", help="numeric outcome column (default outcome)")
     continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
+    continuous.add_argument("--details", action="store_true", help="print the numerical results as JSON")
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
     plan.add_argument("--baseline", type=float, help="binary baseline probability, used with --lift")
@@ -54,8 +55,66 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--treatment-share", type=float, default=0.5)
     plan.add_argument("--power", type=float, default=0.8)
     plan.add_argument("--alpha", type=float, default=0.05)
+    plan.add_argument("--config-output", type=Path, metavar="PATH", help="save a new binary analysis plan for analyze --config")
+    plan.add_argument("--experiment", help="experiment name in the saved plan")
+    plan.add_argument("--metric", help="metric name in the saved plan")
+    plan.add_argument("--details", action="store_true", help="print the sample-size calculation as JSON")
 
     return parser
+
+
+def _write_plan_config(args: argparse.Namespace, plan: dict) -> None:
+    if plan["absolute_lift"] <= 0:
+        raise ValueError("--config-output requires a positive --lift for binary analysis")
+    fields = {
+        "experiment": args.experiment if args.experiment is not None else "A/B experiment",
+        "metric": args.metric if args.metric is not None else "Conversion",
+        "planned_total": plan["total_sample"],
+        **{name: plan[name] for name in ("baseline_rate", "absolute_lift", "treatment_share", "target_power", "alpha")},
+    }
+    ReportConfig(**fields)
+    payload = json.dumps(fields, indent=2, allow_nan=False) + "\n"
+    try:
+        file = args.config_output.open("x", encoding="utf-8")
+    except FileExistsError as error:
+        raise ValueError(f"{args.config_output} already exists. Choose a new path for --config-output.") from error
+    try:
+        with file:
+            file.write(payload)
+    except OSError:
+        args.config_output.unlink(missing_ok=True)
+        raise
+
+
+def _plan(args: argparse.Namespace) -> None:
+    binary = (args.baseline, args.lift)
+    continuous = (args.sd, args.mde)
+    is_binary = None not in binary and continuous == (None, None)
+    options = dict(target_power=args.power, alpha=args.alpha, treatment_share=args.treatment_share)
+    if args.config_output is None and (args.experiment is not None or args.metric is not None):
+        raise ValueError("--experiment and --metric require --config-output")
+    if is_binary:
+        minimum = MIN_PLANNED_TOTAL if args.config_output is not None else 2
+        plan = plan_sample_size(*binary, **options, minimum_total=minimum)
+    elif None not in continuous and binary == (None, None):
+        if args.config_output is not None:
+            raise ValueError("--config-output is for binary plans. Use --baseline and --lift.")
+        plan = plan_continuous_sample_size(*continuous, **options)
+    else:
+        raise ValueError("plan requires either --baseline and --lift or --sd and --mde")
+    if args.config_output is not None:
+        _write_plan_config(args, plan)
+
+    if args.details:
+        print(json.dumps(plan, indent=2 if is_binary else None, sort_keys=True, allow_nan=False))
+        return
+    print(f"Plan for {plan['total_sample']:,} units ({plan['n_control']:,} control, {plan['n_treatment']:,} treatment).")
+    if args.config_output is not None:
+        print(f"Use {args.config_output} with analyze --config.")
+    elif is_binary:
+        print("Use --config-output PATH to save a plan for analyze.")
+    else:
+        print("Use --details for JSON.")
 
 
 def _demo(args: argparse.Namespace) -> dict:
@@ -104,24 +163,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "plan":
-            options = dict(target_power=args.power, alpha=args.alpha, treatment_share=args.treatment_share)
-            binary = (args.baseline, args.lift)
-            continuous = (args.sd, args.mde)
-            if None not in binary and continuous == (None, None):
-                plan = plan_sample_size(*binary, **options)
-                print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
-            elif None not in continuous and binary == (None, None):
-                plan = plan_continuous_sample_size(*continuous, **options)
-                print(json.dumps(plan, sort_keys=True, allow_nan=False))
-            else:
-                raise ValueError("plan requires either --baseline and --lift or --sd and --mde")
+            _plan(args)
             return 0
 
         if args.command == "analyze-continuous":
             from .continuous import analyze_continuous
 
             result = analyze_continuous(args.input, args.metric_column, args.alpha)
-            print(json.dumps(result, indent=2, allow_nan=False))
+            if args.details:
+                print(json.dumps(result, indent=2, allow_nan=False))
+            else:
+                print(f"Estimated average difference in {result['metric_column']}: {result['effect']:+.4g} (treatment minus control).")
+                confidence = 100 * (1 - result["alpha"])
+                print(f"{confidence:g}% confidence interval: {result['ci_lower']:.4g} to {result['ci_upper']:.4g}.")
+                print(f"Analyzed {result['n_control']:,} control and {result['n_treatment']:,} treatment rows. Use --details for JSON.")
             return 0
 
         if args.command == "demo":
@@ -151,9 +206,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         effect = result["primary"]["effect"]
         lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
         print(f"{result['decision']['status']}: {lift}")
-        print(f"Reports: {args.output / 'index.html'}, {args.output / 'executive-summary.pdf'}, {args.output / 'results.json'}")
-        if "benchmark" in result:
-            print(f"Monitoring benchmark: {result['benchmark']['replications']:,} replications per scenario")
+        print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         return 0
     except (OSError, ValueError, csv.Error) as error:
         print(f"abtest-workbench: {error}", file=sys.stderr)

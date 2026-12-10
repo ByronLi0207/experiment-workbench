@@ -103,12 +103,13 @@ def binary_power(baseline_rate, absolute_lift, total_sample, alpha=.05, treatmen
     return _power_at_sizes(control, treatment, n_control, n_treatment, _normal_critical(alpha))
 
 
-def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, treatment_share=.5):
+def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, treatment_share=.5, *, minimum_total=2):
     """Recommend rounded arm sizes whose model power meets the target.
 
     Invert the monotone power function at the requested allocation, then check
     the actual integer arm sizes. Rounding can make discrete power locally
     nonmonotone, so the recommendation need not be the shortest integer design.
+    An analysis plan can impose a minimum total above the calculator default.
     """
     control, treatment, lift, alpha, share = _planning_inputs(
         baseline_rate, absolute_lift, alpha, treatment_share
@@ -123,11 +124,13 @@ def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, 
         return _power_at_sizes(control, treatment, total * (1 - share), total * share, z_critical)
 
     limit = 2**52
-    lower, upper = 2, 2
+    lower = upper = _integer(minimum_total, "minimum_total", 2)
+    if upper > limit:
+        raise ValueError(range_error)
     while continuous_power(upper) < target_power:
         if upper >= limit:
             raise ValueError(range_error)
-        lower, upper = upper + 1, upper * 2
+        lower, upper = upper + 1, min(limit, upper * 2)
     while lower < upper:
         middle = (lower + upper) // 2
         if continuous_power(middle) >= target_power:

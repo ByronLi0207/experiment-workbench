@@ -13,7 +13,7 @@ from abtest_workbench.cli import main
 def run_analysis(tmp_path, capsys, csv_text, *options):
     path = tmp_path / "export.csv"
     path.write_bytes(csv_text.encode("utf-8"))
-    code = main(["analyze-continuous", "--input", str(path), *options])
+    code = main(["analyze-continuous", "--input", str(path), "--details", *options])
     return code, capsys.readouterr()
 
 
@@ -117,7 +117,13 @@ def test_alpha_smaller_than_a_two_sided_tail_gives_a_clear_error(tmp_path, capsy
 
 def test_revenue_example_matches_r_t_test(capsys):
     example = Path(__file__).resolve().parents[1] / "examples" / "revenue-per-user.csv"
-    code = main(["analyze-continuous", "--input", str(example), "--metric-column", "net_revenue"])
+    arguments = ["analyze-continuous", "--input", str(example), "--metric-column", "net_revenue"]
+    assert main(arguments) == 0
+    summary = capsys.readouterr().out
+    assert "+50" in summary and "95% confidence interval" in summary
+    assert "8 control" in summary and "10 treatment" in summary
+
+    code = main([*arguments, "--details"])
     assert code == 0
     output = capsys.readouterr()
     assert output.err == ""
@@ -201,7 +207,7 @@ def test_continuous_plan_matches_r_power_t_test(capsys, sd, mde, power, alpha, p
     #                      type="two.sample", strict=TRUE).
     # Round n up and call power.t.test again with that integer n for achieved power.
     code = main([
-        "plan", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--alpha", str(alpha),
+        "plan", "--details", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--alpha", str(alpha),
     ])
     assert code == 0
     output = capsys.readouterr()
@@ -229,7 +235,7 @@ def test_continuous_plan_unequal_allocation(capsys, sd, mde, power, share, contr
     # Use qt(1-alpha/2, nc+nt-2) and both rejection tails from pt() with
     # noncentrality mde/(sd*sqrt(1/nc+1/nt)).
     code = main([
-        "plan", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--treatment-share", str(share),
+        "plan", "--details", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--treatment-share", str(share),
     ])
     assert code == 0
     output = capsys.readouterr()
@@ -243,7 +249,7 @@ def test_continuous_plan_unequal_allocation(capsys, sd, mde, power, share, contr
 
 
 def test_binary_plan_cli_keeps_existing_results(capsys):
-    assert main(["plan", "--baseline", "0.10", "--lift", "0.02"]) == 0
+    assert main(["plan", "--baseline", "0.10", "--lift", "0.02", "--details"]) == 0
     output = capsys.readouterr()
     assert output.err == ""
     result = json.loads(output.out)

@@ -28,6 +28,7 @@ from .statistics import (
 )
 
 OUTCOME_DISCLOSURE_MINIMUM = 5
+MIN_PLANNED_TOTAL = 4
 _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 
 
@@ -63,7 +64,7 @@ class ReportConfig:
             value = self.pilot_share
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1:
                 raise ValueError("pilot_share must be strictly between 0 and 1")
-        for field, minimum in (("planned_total", 4), ("min_segment_arm", 2)):
+        for field, minimum in (("planned_total", MIN_PLANNED_TOTAL), ("min_segment_arm", 2)):
             value = getattr(self, field)
             if field == "planned_total" and value is None:
                 continue
@@ -119,9 +120,17 @@ def read_config(path: Path) -> ReportConfig:
             fields[key] = value
         return fields
 
-    values = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    help_message = "Run plan --config-output PATH and pass that file to analyze --config."
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"{path.name} has invalid JSON at line {error.lineno}, column {error.colno}. {help_message}"
+        ) from error
     if not isinstance(values, dict):
         raise ValueError("config must be a JSON object")
+    if {"achieved_power", "baseline_rate", "total_sample"}.issubset(values):
+        raise ValueError(f"{path.name} is a sample-size summary. {help_message}")
     try:
         return ReportConfig(**values)
     except TypeError as error:
@@ -531,7 +540,7 @@ def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dic
 def _independent_decision(config: ReportConfig, primary: dict, archival: bool) -> dict:
     if archival:
         detail = (
-            "The archive supports a fixed-sample comparison. Assignment chronology and a live stopping plan are unavailable."
+            "The archive supports a fixed-sample comparison. Without an assignment timeline, it cannot show when the test could have stopped."
         )
         if primary["p_value"] <= config.alpha:
             direction = "higher" if primary["effect"] > 0 else "lower"

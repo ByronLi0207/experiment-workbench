@@ -13,32 +13,14 @@ from typing import Optional
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import inch
-from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 INK = "#142735"
 MUTED = "#465b6b"
 TEAL = "#116866"
 ORANGE = "#af4e28"
-BLUE = "#3b5e98"
-PURPLE = "#73549b"
 PAPER = "#ffffff"
 BORDER = "#d3dfdd"
-
-METHOD_COLORS = {
-    "fixed_paired": BLUE,
-    "paired_peeking": ORANGE,
-    "alpha_spent_paired": PURPLE,
-    "anytime_valid": TEAL,
-}
-METHOD_LABELS = {
-    "fixed_horizon": "Planned pooled z",
-    "naive_peeking": "Repeated pooled z",
-    "fixed_paired": "Planned exact paired",
-    "paired_peeking": "Repeated exact paired",
-    "alpha_spent_paired": "Equal-spend exact paired",
-    "anytime_valid": "Anytime-valid e-test",
-}
 
 
 def _rate(value: Optional[float]) -> str:
@@ -60,52 +42,6 @@ def _prob(value: Optional[float]) -> str:
 
 def _interval(row: dict) -> str:
     return f"{_delta(row.get('ci_lower'))} to {_delta(row.get('ci_upper'))}" if row.get("ci_lower") is not None else "Unavailable"
-
-
-def _write_chart(benchmark: dict, path: Path) -> None:
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-    from matplotlib.ticker import PercentFormatter
-
-    figure = Figure(figsize=(10.8, 3.85), dpi=170, facecolor=PAPER)
-    FigureCanvasAgg(figure)
-    replay_axis, power_axis = figure.subplots(1, 2)
-    replay = benchmark["scenarios"][1]
-    replay_methods = {method["method"]: method for method in replay["results"]}
-    horizon = benchmark["looks"][-1]
-    high = max(
-        max(point for point in replay_methods[method]["rates_by_look"] if point is not None)
-        for method in METHOD_COLORS
-    )
-    _style_axis(replay_axis, "Hillstrom null replay", "Completed pairs", "False-positive rate")
-    replay_axis.axhline(benchmark["alpha"], color=MUTED, linestyle=(0, (3, 3)), linewidth=1.1)
-    replay_axis.set_xlim(0, horizon * 1.06)
-    replay_axis.set_ylim(0, max(high * 1.16, benchmark["alpha"] * 1.4))
-    for method_id, color in METHOD_COLORS.items():
-        method = replay_methods[method_id]
-        label = METHOD_LABELS[method_id]
-        if method_id == "fixed_paired":
-            replay_axis.scatter([horizon], [method["rate"]], color=color, s=40, zorder=4, label=label)
-        else:
-            replay_axis.plot(benchmark["looks"], method["rates_by_look"], color=color, linewidth=2.4, label=label)
-            replay_axis.scatter([horizon], [method["rate"]], color=color, s=20, zorder=4)
-
-    grid = benchmark["alternative_grid"]
-    lifts = [100 * scenario["absolute_lift"] for scenario in grid]
-    powers = [{method["method"]: method["rate"] for method in scenario["results"]} for scenario in grid]
-    _style_axis(power_axis, "Detection under simulated lift", "True lift (percentage points)", "Detection by horizon")
-    power_axis.set_xticks(lifts, labels=[f"+{lift:g}" for lift in lifts])
-    power_axis.set_ylim(0, 1.04)
-    for method_id in ("fixed_paired", "alpha_spent_paired", "anytime_valid"):
-        power_axis.plot(lifts, [point[method_id] for point in powers], color=METHOD_COLORS[method_id],
-                        marker="o", markersize=4.5, linewidth=2.4)
-    for axis in (replay_axis, power_axis):
-        axis.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-    handles, labels = replay_axis.get_legend_handles_labels()
-    figure.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.51, 0.025),
-                  ncol=4, fontsize=8.5, frameon=False, labelcolor=INK)
-    figure.subplots_adjust(left=0.108, right=0.97, bottom=0.24, top=0.86, wspace=0.39)
-    figure.savefig(path, dpi=170, facecolor=PAPER, metadata={"Software": "Experiment Workbench"})
 
 
 def _style_axis(axis, title: str, xlabel: str, ylabel: str) -> None:
@@ -179,48 +115,6 @@ def _interaction_rows(result: dict) -> list[list[str]]:
     return rows
 
 
-def _benchmark_rows(benchmark: dict) -> list[list[str]]:
-    rows = [["Null scenario", "Decision rule", "False positives", "Rate", "95% Monte Carlo CI"]]
-    for scenario in benchmark["scenarios"]:
-        for method in scenario["results"]:
-            rows.append([
-                scenario["label"],
-                METHOD_LABELS[method["method"]],
-                f"{method['rejections']:,} / {method['replications']:,}",
-                _rate(method["rate"]),
-                f"{_rate(method['ci_low'])} to {_rate(method['ci_high'])}",
-            ])
-    return rows
-
-
-def _detection_rows(benchmark: dict) -> list[list[str]]:
-    rows = [["Decision rule", "Detections", "Power", "95% Monte Carlo CI", "Median pairs at detection"]]
-    for method in benchmark["alternative"]["results"]:
-        median = method["median_pairs_to_rejection"]
-        rows.append([
-            METHOD_LABELS[method["method"]],
-            f"{method['rejections']:,} / {method['replications']:,}",
-            _rate(method["rate"]),
-            f"{_rate(method['ci_low'])} to {_rate(method['ci_high'])}",
-            f"{median:,g}" if median is not None else "Unavailable",
-        ])
-    return rows
-
-
-def _benchmark_summary(benchmark: dict) -> list[list[str]]:
-    simulation, replay = [{r["method"]: r for r in scenario["results"]} for scenario in benchmark["scenarios"]]
-    detection = {r["method"]: r for r in benchmark["alternative"]["results"]}
-    rows = [["Decision rule", "Simulated false alarms", "Replay false alarms", "Simulated power", "Median pairs at detection"]]
-    for method in METHOD_COLORS:
-        median = detection[method]["median_pairs_to_rejection"]
-        rows.append([
-            METHOD_LABELS[method],
-            _rate(simulation[method]["rate"]), _rate(replay[method]["rate"]), _rate(detection[method]["rate"]),
-            f"{median:,g}" if median is not None else "Unavailable",
-        ])
-    return rows
-
-
 def _evidence_cards(result: dict) -> list[tuple[str, str]]:
     primary = result["primary"]
     lift = _delta(primary["effect"], signed=True)
@@ -248,7 +142,7 @@ def _evidence_cards(result: dict) -> list[tuple[str, str]]:
 
 def _design_note(result: dict) -> str:
     if result["archival"]:
-        return "Historical snapshot. The original file has no assignment chronology. Subgroup and CUPED analyses are retrospective."
+        return "Subgroup and CUPED analyses are retrospective."
     if result["design"] == "randomized_pairs":
         return "Requires one fair treatment assignment per preformed pair, independent orientations, and complete outcomes revealed in prespecified order."
     return "Assumes independent randomized units, one mature outcome per unit, and a fixed sample plan recorded before inspecting outcomes."
@@ -276,16 +170,14 @@ def _allocation_note(result: dict) -> str:
                 f"{audit['unexpected_outcomes']:,} unexpected IDs and {audit['arm_mismatches']:,} arm mismatches."
             )
     elif scope == "archival_contrast":
-        assigned = "Allocation screen covers only the retained archival contrast."
+        assigned = "This check covers the two groups shown here."
     else:
         assigned = "Allocation screen uses the outcome export only. The full assignment cohort is unverified."
     if srm["applicable"]:
-        status = "Flagged" if srm["flagged"] else "Clear at the configured threshold"
-        return (
-            f"{assigned} {status}. Exact binomial SRM p = {_prob(srm['p_value'])} at {_rate(srm['alpha'])}. "
-            f"Audit counted {srm['n_control']:,} control and {srm['n_treatment']:,} treatment units."
-        )
-    return f"{assigned} The binomial SRM check is unavailable."
+        status = "The allocation check flagged a mismatch" if srm["flagged"] else "The allocation check found no sign of a mismatch"
+        counts = f"{srm['n_control']:,} control and {srm['n_treatment']:,} treatment units"
+        return f"{assigned} {status} among {counts}."
+    return f"{assigned} The allocation check is unavailable."
 
 
 def _cuped_note(result: dict) -> str:
@@ -328,26 +220,6 @@ def _planning_note(result: dict) -> str:
     return note
 
 
-def _benchmark_note(benchmark: dict) -> str:
-    return (
-        f"Two null scenarios, {benchmark['replications']:,} replications each, "
-        f"{len(benchmark['looks']):,} looks through {benchmark['pairs']:,} pairs. "
-        f"The dashed line marks the {_rate(benchmark['alpha'])} nominal threshold. "
-        "The historical replay freezes outcomes from the original control arm and reassigns labels "
-        "within artificial pairs. The pooled z comparator assumes independent arms."
-    )
-
-
-def _alternative_note(benchmark: dict) -> str:
-    alternative = benchmark["alternative"]
-    return (
-        f"The alternative simulation uses independent Bernoulli outcomes within each pair "
-        f"with {_rate(alternative['baseline'])} control and {_rate(alternative['treatment_rate'])} treatment rates in the table. "
-        f"The equal-spend exact test uses {_rate(benchmark['alpha_per_look'])} at each scheduled look. "
-        "Median detection time counts pairs among detecting runs only. Repeated unadjusted tests can inflate false alarms."
-    )
-
-
 def _segment_note(result: dict) -> str:
     segments = result["segments"]
     notes = []
@@ -361,11 +233,9 @@ def _segment_note(result: dict) -> str:
 def _sequence_note(result: dict) -> str:
     sequence = result["sequential"]
     if sequence is None:
-        if result["design"] == "randomized_pairs":
-            if result["assignment_audit"]["status"] == "complete":
-                return "The roster is reconciled. To monitor, wait for both outcomes in the first planned pair."
-            return "The stopping decision requires a reconciled predeclared pair roster."
-        return "The report has no live sequential evidence. The benchmark illustrates a separately randomized monitoring design." if result["archival"] else "The independent-arm design uses its declared fixed horizon."
+        if result["assignment_audit"]["status"] == "complete":
+            return "The roster is reconciled. To monitor, wait for both outcomes in the first planned pair."
+        return "The stopping decision requires a reconciled predeclared pair roster."
     if sequence["outcomes_suppressed"]:
         return "Small paired outcome cells limit which monitoring results this report can share."
     final = sequence["final"]
@@ -438,6 +308,7 @@ thead th { font-weight:600; font-size:.85rem; background:var(--paper); border-bo
 tbody th { font-weight:600; }
 .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 32px; }
 figcaption,.note,footer { color:var(--muted); font-size:.9rem; }
+summary { cursor:pointer; }
 figure { margin:12px 0 18px; }
 img { display:block; width:100%; height:auto; }
 .chart-wrap { overflow-x:auto; }
@@ -468,7 +339,7 @@ def _embedded_chart(chart: Path, alt: str, caption: str) -> str:
     )
 
 
-def write_html(result: dict, path: Path, chart: Optional[Path], trace_chart: Optional[Path] = None) -> None:
+def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> None:
     decision = result["decision"]
     header_label = "Historical experiment" if result["archival"] else "Experiment decision report"
     disclosure = _disclosure_note(result)
@@ -498,31 +369,33 @@ def write_html(result: dict, path: Path, chart: Optional[Path], trace_chart: Opt
             segments += f'<p class="note">{escape(note)}</p>'
         segments += "</section>"
 
-    benchmark = ""
-    if chart is not None:
-        data = result["benchmark"]
-        benchmark = (
-            '<section class="section"><h2>What happens when teams keep peeking?</h2>'
-            + _embedded_chart(
-                chart, "False-positive rates in the Hillstrom replay and detection rates across three simulated lifts",
-                _benchmark_note(data),
-            )
-            + _html_table(_benchmark_rows(data))
-            + '<h3>How often did the rules detect a simulated lift?</h3>'
-            + f'<p>{escape(_alternative_note(data))}</p>'
-            + _html_table(_detection_rows(data)) + "</section>"
+    allocation_details = ""
+    srm = result["srm"]
+    if srm["applicable"]:
+        allocation_details = (
+            '<details class="note"><summary>Allocation check details</summary>'
+            f"<p>Exact binomial p-value {escape(_prob(srm['p_value']))} at a {_rate(srm['alpha'])} threshold.</p></details>"
         )
-    elif trace_chart is not None:
+
+    monitoring = ""
+    if result["design"] == "randomized_pairs":
+        monitoring = f'<section class="section"><h2>Paired monitoring</h2><p>{escape(_sequence_note(result))}</p></section>'
+    trace = ""
+    if trace_chart is not None:
         points = [["Completed pairs", "Discordant pairs", "Log e-value", "Anytime p"]]
         points.extend(
             [f"{item['pairs']:,}", f"{item['discordant_pairs']:,}", f"{item['log_e']:.3f}", _prob(item["anytime_p"])]
             for item in result["sequential"]["looks"]
         )
-        benchmark = (
+        trace = (
             '<section class="section"><h2>Monitoring trace</h2>'
             + _embedded_chart(trace_chart, "Paired log e-value across completed pairs", INTERNAL_WARNING)
             + _html_table(points) + "</section>"
         )
+
+    planning = ""
+    if not result["archival"]:
+        planning = f'<section class="section"><h2>How many units for the next test?</h2><p>{escape(_planning_note(result))}</p></section>'
 
     source = result["provenance"]
     source_html = escape(_source_note(result))
@@ -537,24 +410,24 @@ def write_html(result: dict, path: Path, chart: Optional[Path], trace_chart: Opt
 <h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p></header>
 <section class="section decision {escape(decision["tone"])}"><h2>{escape(decision["status"])}</h2><p>{escape(decision["detail"])}</p>
 <div class="stats">{cards}</div>{_html_table(_observed_rows(result))}{disclosure_html}</section>
-<div class="grid"><section class="section"><h2>Can we trust the allocation?</h2><p>{escape(_allocation_note(result))}</p></section>
+<div class="grid"><section class="section"><h2>Allocation check</h2><p>{escape(_allocation_note(result))}</p>{allocation_details}</section>
 <section class="section"><h2>Did adjustment increase precision?</h2><p>{escape(_cuped_note(result))}</p></section></div>
 {segments}
-{benchmark}
-<div class="grid"><section class="section"><h2>Can we stop early?</h2><p>{escape(_sequence_note(result))}</p></section>
-<section class="section"><h2>How many units for the next test?</h2><p>{escape(_planning_note(result))}</p></section></div>
+{monitoring}
+{trace}
+{planning}
 <footer><p>{escape(_design_note(result))}</p><p>Source: {source_html} · Workbench v{escape(result["software_version"])}</p></footer>
 </main></body></html>
 """, encoding="utf-8",
     )
 
 
-def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
+def write_pdf(result: dict, path: Path) -> None:
     from reportlab.lib.pagesizes import letter
 
     title = result["experiment"]
     doc = SimpleDocTemplate(str(path), pagesize=letter, topMargin=43, bottomMargin=42, leftMargin=47,
-                            rightMargin=47, title=f"{title} - executive summary", author="ByronLi0207", invariant=1)
+                            rightMargin=47, title=f"{title} - executive summary", invariant=1)
     width = letter[0] - 94
     styles = {
         "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=29, leading=32, textColor=INK, spaceAfter=9),
@@ -606,7 +479,7 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
         story += [Spacer(1, 5), paragraph(INTERNAL_WARNING, "small")]
     elif _disclosure_note(result):
         story += [Spacer(1, 5), paragraph(_disclosure_note(result), "small")]
-    story += [paragraph("Allocation integrity", "section"), paragraph(_allocation_note(result))]
+    story += [paragraph("Allocation check", "section"), paragraph(_allocation_note(result))]
     story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
     rows = _segment_rows(result)
     if result["segments"] is not None:
@@ -618,22 +491,14 @@ def write_pdf(result: dict, path: Path, chart: Optional[Path]) -> None:
         note = _segment_note(result)
         if note:
             story += [paragraph(note, "small")]
-    story += [paragraph(_design_note(result), "small"), PageBreak()]
-    story += [paragraph("Monitoring and next test", "title")]
-    if chart is not None:
-        benchmark = result["benchmark"]
-        story += [paragraph("False alarms and detection", "section"),
-                  paragraph(_benchmark_note(benchmark), "small"),
-                  Image(str(chart), width=width, height=width * 3.85 / 10.8),
-                  Spacer(1, 6), table(_benchmark_summary(benchmark), (0.25, 0.18, 0.17, 0.17, 0.23)),
-                  Spacer(1, 6), paragraph(_alternative_note(benchmark), "small"),
-                  paragraph("The HTML report includes Monte Carlo intervals and the pooled z comparison.", "small")]
-    else:
-        story += [paragraph("Stopping rule", "section"), paragraph(_sequence_note(result))]
-    story += [paragraph("Sample-size planning", "section"), paragraph(_planning_note(result))]
+    if result["design"] == "randomized_pairs":
+        story += [paragraph("Paired monitoring", "section"), paragraph(_sequence_note(result))]
+    if not result["archival"]:
+        story += [paragraph("Sample-size planning", "section"), paragraph(_planning_note(result))]
     if result["archival"]:
         story += [paragraph("Decision scope", "section")]
         story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]
+    story += [paragraph(_design_note(result), "small")]
     source = result["provenance"]
     if "url" in source:
         label = escape(_source_note(result))
@@ -656,16 +521,12 @@ def write_reports(result: dict, output: Path) -> None:
     with TemporaryDirectory(prefix=".report-", dir=output.parent) as temporary:
         stage = Path(temporary) / "bundle"
         stage.mkdir()
-        chart = None
         trace_chart = None
-        if result.get("benchmark") is not None:
-            chart = stage / "false-positive-rates.png"
-            _write_chart(result["benchmark"], chart)
         if _internal_trace(result):
             trace_chart = stage / "paired-monitoring.png"
             _write_trace_chart(result["sequential"], trace_chart)
-        write_html(result, stage / "index.html", chart, trace_chart)
-        write_pdf(result, stage / "executive-summary.pdf", chart)
+        write_html(result, stage / "index.html", trace_chart)
+        write_pdf(result, stage / "executive-summary.pdf")
         (stage / "results.json").write_text(payload, encoding="utf-8")
         try:
             stage.rename(output)

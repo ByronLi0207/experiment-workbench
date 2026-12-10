@@ -12,7 +12,7 @@ uv run --locked abtest-workbench demo
 The command resolves locked dependencies, downloads the original Hillstrom CSV
 into `.cache/` if needed, verifies its SHA-256 digest, and builds the report
 under `output/demo/`. Open `index.html` in a browser, send
-`executive-summary.pdf` for a two-page readout, or inspect `results.json` for
+`executive-summary.pdf` for a short readout, or inspect `results.json` for
 unrounded results. An output directory per experiment keeps report versions
 easy to trace.
 
@@ -39,10 +39,19 @@ documented version.
    before filtering on exposure or outcomes. Separately, export one outcome row
    per eligible unit with a mature outcome window. Encode events as `1` and
    true non-events as `0`.
-3. Copy [the independent plan](../examples/experiment.json) or
-   [the paired plan](../examples/paired.json), then edit the fields. For paired
-   monitoring, record the assigned units, arms and pair order before inspecting
-   outcomes. Keep that roster separate from the completed-outcome export.
+3. Save an independent plan with `plan --config-output` as shown in the
+   [README](../README.md#plan-a-test), or edit
+   [the independent plan](../examples/experiment.json).
+   For paired monitoring, start with [the paired plan](../examples/paired.json).
+   Record the assigned units, arms and pair order before inspecting outcomes.
+   Keep that roster separate from the completed-outcome export.
+
+For a fixed-horizon test, lock the planned cohort using the eligibility rule,
+enrollment order and sample size specified before looking at outcomes. Export
+assignments for that cohort, then export outcomes for the same units after
+their agreed follow-up window. Keep absent outcomes distinct from recorded
+non-events. The analysis holds the fixed-horizon decision if the number of
+outcomes differs from `planned_total`, including when a later export adds units.
 
 ```sh
 uv run --locked abtest-workbench analyze \
@@ -130,13 +139,13 @@ incremental results when a recipient knows the order of the pairs.
 
 ## Maintenance and troubleshooting
 
-`sh scripts/ci.sh fast` runs the core tests and build with no dataset fetch.
-`sh scripts/ci.sh demo` also runs the public sample, audits the generated report
-bundle and checks it against the committed demo. Both CI modes also run the
-synthetic examples through the installed wheel. An initial dependency install
-requires access to the package registry. Use `sh scripts/refresh-demo.sh` to
-refresh the committed historical assets.
+`sh scripts/ci.sh fast` runs the core tests and the installed-wheel examples
+without fetching the historical dataset. `sh scripts/ci.sh demo` builds the
+historical report and checks the cached data against published counts. It runs
+separately from the core checks. An initial dependency install requires access
+to the package registry.
+
 Retry a transient source failure using the same command. To investigate
 different rates, compare the input hash, configuration, numerical package
 versions, seed and number of benchmark replications. Source and numerical
-reference details are in [the methodology](../docs/methodology.md).
+reference details are in [the methodology](methodology.md).

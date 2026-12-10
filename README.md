@@ -1,6 +1,6 @@
 # experiment-workbench
 
-Plan A/B tests for binary and continuous metrics. `analyze` writes a binary experiment report with the lift, allocation check, and optional CUPED and segment estimates. `analyze-continuous` estimates the difference in means for a completed test.
+For growth analysts who can export one row per user. Work out how many users an A/B test needs, then check how much the conversion rate or average changed.
 
 ![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](docs/figures/sample-report-preview.png)
 
@@ -15,20 +15,20 @@ Use Python 3.9 or newer with Git and pip. Run the install in your Python environ
 ## Plan a test
 
 ```sh
-abtest-workbench plan --baseline 0.10 --lift 0.02
+abtest-workbench plan --baseline 0.10 --lift 0.02 \
+  --experiment "Checkout layout" --metric "Purchase conversion" \
+  --config-output experiment-plan.json
 ```
 
-This prints the design as JSON. For a 10% baseline, a 2-point lift, 80% power and a 5% two-sided level, `total_sample` is 7682. `--power`, `--alpha` and `--treatment-share` change the defaults.
+```text
+Plan for 7,682 units (3,841 control, 3,841 treatment).
+Use experiment-plan.json with analyze --config.
+```
+
+`--config-output` saves a new file for `analyze --config` with the planned total and its assumptions. Use it for a binary test with a positive target lift. The defaults are 80% power, a 5% two-sided level and a 50/50 split. `--power`, `--alpha` and `--treatment-share` change them. Use `--details` for the numerical planning summary as JSON.
+If the config file already exists, the command exits with code 2.
 
 ## Analyze a test
-
-The example export starts with these rows:
-
-```csv
-unit_id,arm,outcome,covariate,segment
-checkout-0001,control,0,9,Desktop
-checkout-0002,control,0,8,Mobile
-```
 
 Use one row per unit, with a unique `unit_id`, arm `control` or `treatment`, and outcome `0` or `1`. For CUPED, include the pre-experiment `covariate` and set `pilot_share` in the plan. `segment` is optional. Save the planned outcome count as `planned_total` for fixed-horizon inference.
 
@@ -47,17 +47,22 @@ abtest-workbench analyze --input examples/experiment.csv \
 
 ```text
 Evidence of a higher rate: +15.42 pp observed lift
-Reports: report/index.html, report/executive-summary.pdf, report/results.json
+Open report/index.html to review the result and assignment checks.
 ```
 
-Choose a fresh directory for `--output` on each run. `--assignments` is the optional list of all randomized units. The report compares it with the outcome export to check for missing units and mismatched assignments.
+Choose a new directory for `--output` on each run. The report also includes `executive-summary.pdf` and `results.json`. `--assignments` is the optional list of randomized units. The report compares it with the outcome export to check for missing units and mismatched assignments.
 
-For paired monitoring, supply the predeclared roster and the completed pairs:
+For paired monitoring, supply the predeclared roster and the completed pairs.
 
 ```sh
 abtest-workbench analyze --input examples/paired.csv \
   --config examples/paired.json --pair-roster examples/paired-roster.csv \
   --output paired-report
+```
+
+```text
+Sequential threshold crossed: +20.62 pp observed lift
+Open paired-report/index.html to review the result and assignment checks.
 ```
 
 See the [runbook](docs/runbook.md) for CSV and plan fields.
@@ -66,29 +71,38 @@ CSV headers and arm values ignore case and outer spaces. Quote amounts with thou
 
 ## Analyze a continuous metric
 
-Use one row per randomized unit at the planned end of an independent two-arm test. Verify allocation and outcome coverage first. Include zero revenue for users who spent nothing.
+Use one row per randomized unit at the planned end of an independent two-arm test. This command calculates a Welch interval from the rows supplied. Check the arm split and outcome coverage yourself first, and include zero revenue for users who spent nothing.
 
-Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units. The two-sided pooled t test plan below needs 3142 units at the default power and allocation.
+Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units.
 
 ```sh
 abtest-workbench plan --sd 100 --mde 10
 abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue
 ```
 
-The example gives an `effect` of 50, with a 95% Welch interval of about −338 to 438. `effect` is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. Welch inference requires at least two units per arm and variation in at least one arm. The default metric column is `outcome`.
+```text
+Plan for 3,142 units (1,571 control, 1,571 treatment).
+Use --details for JSON.
+Estimated average difference in net_revenue: +50 (treatment minus control).
+95% confidence interval: -337.6 to 437.6.
+Analyzed 8 control and 10 treatment rows. Use --details for JSON.
+```
 
-## Why the plan is fixed first
-
-![False-positive rate by number of completed pairs for four decision rules. Testing at every look climbs to about 19%; a single planned test stays near 4%.](docs/figures/false-positive-rates.png)
-
-On data with no real effect, testing after each of 20 looks and stopping at the first p < 0.05 gave a false positive in 19.40% of 4,000 replays. One test at the planned end gave 4.30%. The report includes this comparison, and the paired mode offers a rule that can be checked at every look without inflating the error.
+The effect is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
 
 ## A full example
 
-[View the HTML sample](sample/sample-report.html) or [open its PDF summary](sample/executive-summary.pdf). Rebuild the MineThatData email experiment report under `output/demo/` with the following command. The first run downloads and verifies the 4 MB source CSV.
+On the [HTML sample's GitHub file page](sample/sample-report.html), choose **Download raw file** and open the downloaded HTML in a browser. You can also open the [PDF summary](sample/executive-summary.pdf).
+
+Run the demo to rebuild the report under `output/demo/`. The first run downloads and verifies the 4 MB CSV from the [2008 MineThatData challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html). The publisher provides the file for public analysis and gives no explicit redistribution license. See the [data notes](data/README.md).
 
 ```sh
 abtest-workbench demo
+```
+
+```text
+Retrospective evidence: +7.66 pp observed lift
+Open output/demo/index.html to review the result and assignment checks.
 ```
 
 ## Limits
@@ -97,7 +111,7 @@ abtest-workbench demo
 - The adjusted estimate uses part of the data as a pilot, and its gain can be small.
 - Segment results are exploratory.
 
-More in [docs/details.md](docs/details.md) and [docs/methodology.md](docs/methodology.md).
+See the [methodology](docs/methodology.md) for the statistical assumptions and the paired monitoring simulation.
 
 ## Tests
 

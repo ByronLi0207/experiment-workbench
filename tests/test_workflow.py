@@ -45,6 +45,48 @@ def results_at(output):
     return json.loads((output / "results.json").read_text(encoding="utf-8"))
 
 
+def test_binary_planning_config_runs_directly_in_analysis(tmp_path):
+    config = tmp_path / "plan.json"
+    assert main([
+        "plan", "--baseline", "0.10", "--lift", "0.02", "--config-output", str(config),
+        "--experiment", "Checkout", "--metric", "Purchase conversion",
+    ]) == 0
+    example = Path(__file__).resolve().parents[1] / "examples" / "experiment.csv"
+    code, output = run(tmp_path, example, config)
+    assert code == 0
+    result = results_at(output)
+    assert result["config"]["experiment"] == "Checkout"
+    assert result["config"]["metric"] == "Purchase conversion"
+    assert result["config"]["planned_total"] == 7682
+    assert result["decision"]["status"] == "Fixed-horizon decision unavailable"
+
+
+@pytest.mark.parametrize("details", [(), ("--details",)], ids=["plain-text", "json"])
+def test_planning_summary_explains_how_to_save_config(tmp_path, capsys, details):
+    assert main(["plan", "--baseline", "0.10", "--lift", "0.02", *details]) == 0
+    summary = tmp_path / "summary.json"
+    summary.write_text(capsys.readouterr().out, encoding="utf-8")
+    data = export(tmp_path, [("c1", "control", 0), ("t1", "treatment", 1)])
+    code, output = run(tmp_path, data, summary)
+    assert code == 2
+    assert not output.exists()
+    message = capsys.readouterr().err
+    assert "plan --config-output" in message and "analyze --config" in message
+
+
+def test_binary_plan_config_applies_analysis_minimum_and_protects_existing_file(tmp_path, capsys):
+    config = tmp_path / "plan.json"
+    arguments = ["plan", "--baseline", ".01", "--lift", ".98", "--alpha", ".2", "--power", ".3"]
+    assert main([*arguments, "--config-output", str(config)]) == 0
+    saved = config.read_text(encoding="utf-8")
+    assert json.loads(saved)["planned_total"] == 4
+    assert "4 units" in capsys.readouterr().out
+
+    assert main([*arguments, "--config-output", str(config), "--metric", "Different metric"]) == 2
+    assert "plan.json" in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == saved
+
+
 def test_independent_decision_and_public_bundle(tmp_path):
     rows = [
         (f"c{index}", "control", int(index < 20)) for index in range(200)
@@ -60,10 +102,9 @@ def test_independent_decision_and_public_bundle(tmp_path):
     html = (output / "index.html").read_text(encoding="utf-8")
     assert "A/B &lt;checkout&gt;" in html
     assert "+12.50 pp" in html
-    pdf = PdfReader(output / "executive-summary.pdf")
-    assert len(pdf.pages) == 2
-    assert "+12.50 pp" in pdf.pages[0].extract_text()
-    assert "Sample-size planning" in pdf.pages[1].extract_text()
+    pages = PdfReader(output / "executive-summary.pdf").pages
+    assert "+12.50 pp" in pages[0].extract_text()
+    assert "Sample-size planning" in "\n".join(page.extract_text() for page in pages)
 
 
 def test_chartless_cli_analysis_does_not_load_matplotlib(tmp_path):
@@ -259,7 +300,7 @@ def test_sparse_planning_warning_is_visible(tmp_path):
     assert code == 0
     assert results_at(output)["planning"]["min_expected_cell"] < 5
     html = (output / "index.html").read_text()
-    pdf = PdfReader(output / "executive-summary.pdf").pages[1].extract_text()
+    pdf = "\n".join(page.extract_text() for page in PdfReader(output / "executive-summary.pdf").pages)
     for rendered in (html, pdf):
         assert "Smallest expected arm-by-outcome cell" in rendered
         assert "Sparse planning cells" in rendered
@@ -325,4 +366,5 @@ def test_checked_in_examples_run_offline(tmp_path, name, expected_scope):
         assert result["sequential"]["looks"] == []
         assert result["sequential"]["first_crossing"] is None
     assert (output / "index.html").is_file()
-    assert len(PdfReader(output / "executive-summary.pdf").pages) == 2
+    first_page = PdfReader(output / "executive-summary.pdf").pages[0].extract_text()
+    assert result["decision"]["status"] in first_page

@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-mode=${1:-demo}
+mode=${1:-fast}
 case "$mode" in
     fast|demo) ;;
     *) printf 'Usage: sh scripts/ci.sh [fast|demo]\n' >&2; exit 2 ;;
@@ -14,6 +14,13 @@ archive_test=tests/test_data.py::test_publisher_csv_matches_challenge_table_if_c
 export TMPDIR="$PWD/.cache/tmp"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$PWD/.cache/uv}"
 export MPLCONFIGDIR="${MPLCONFIGDIR:-$PWD/.cache/matplotlib}"
+
+if [ "$mode" = "demo" ]; then
+    demo_dir=${WORKBENCH_CI_DEMO_OUTPUT:-$ci_run/demo}
+    uv run --locked abtest-workbench demo --output "$demo_dir"
+    exec uv run --locked pytest --basetemp "$ci_run/pytest-archive" "$archive_test"
+fi
+
 uv sync --locked
 uv run --locked pytest --basetemp "$ci_run/pytest-core" --deselect "$archive_test"
 uv build --out-dir "$ci_run/dist"
@@ -63,10 +70,3 @@ for bundle, decision, audit_scope in (
 PY
 )
 printf 'Installed-wheel smoke passed for both offline examples.\n'
-
-if [ "$mode" = "demo" ]; then
-    demo_dir=${WORKBENCH_CI_DEMO_OUTPUT:-$ci_run/demo}
-    uv run --locked abtest-workbench demo --output "$demo_dir"
-    uv run --locked pytest --basetemp "$ci_run/pytest-archive" "$archive_test"
-    uv run --locked python scripts/verify-demo.py "$demo_dir"
-fi

@@ -68,6 +68,19 @@ retrospective.
 [R `prop.test`](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/prop.test.html)
 [Newcombe (1998)](https://pubmed.ncbi.nlm.nih.gov/9595617/)
 
+### Historical example
+
+The [2008 MineThatData trial](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html)
+randomized 64,000 customers among three arms. The demo compares men's merchandise
+email with no email. Across 42,613 customers in those two arms, the two-week site
+visit rate was 18.28% vs. 10.62%, a lift of 7.66 percentage points with a 95%
+interval of 7.00 to 8.32. The same-cohort CUPED variance estimate fell 0.39%
+using prior-year spending. Neither purchase-channel interaction versus Web
+crossed the Holm threshold. The archive has no assignment or event timestamps,
+so it cannot show when the experiment could have stopped early. See the
+[data notes](../data/README.md) for the source, reuse terms and independent
+checks on the published rates.
+
 ## CUPED
 
 The covariate must be measured before assignment and available for the full
@@ -153,6 +166,16 @@ Use a separate method when a confidence sequence for the effect size is required
 
 ## Monitoring benchmark
 
+![False-positive rates at 20 scheduled looks and detection rates under simulated lifts of one, two, and four percentage points.](figures/false-positive-rates.png)
+
+At a 5% threshold, the exact paired test flagged 19.40% of no-email replays
+when checked at each look and 4.30% when checked only at the planned end. The
+anytime-valid e-test flagged 0.73%. In the separate two-point-lift simulation,
+the planned paired test detected 51.23% of runs, the exact test that divided the
+error budget across 20 looks detected 23.18%, and the e-test detected 12.90%.
+Each scenario used 4,000 replications of 2,000 pairs. The `demo` command writes
+benchmark numbers to `results.json`.
+
 Every replica uses the same schedule for six policies. At a planned horizon,
 each fixed-sample policy checks a single two-sided p-value. The exact paired
 policy uses a binomial sign test on discordant pairs, also known as the exact
@@ -204,7 +227,7 @@ policies each control false alarms at or below the same nominal alpha under
 their paired null and design conditions. The repeated unadjusted policies
 operate at a higher null rejection rate in these scenarios.
 
-The report gives counts, rates and pointwise 95% Wilson intervals for the final
+The benchmark gives counts, rates and pointwise 95% Wilson intervals for the final
 Monte Carlo rates. The intervals quantify finite-replication noise. Methods
 share replicas, so interval overlap alone does not test a difference between
 methods. The error guarantee for the e-test follows from the martingale.
