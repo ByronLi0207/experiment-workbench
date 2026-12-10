@@ -1,8 +1,9 @@
-"""Render the same decision evidence as standalone HTML, PDF, and JSON."""
+"""Render the decision evidence and save the report bundle."""
 
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import math
 import re
@@ -108,6 +109,87 @@ def _observed_rows(result: dict) -> list[list[str]]:
     return rows
 
 
+def _joint_metrics(result: dict) -> list[dict]:
+    primary, revenue = result["primary"], result["revenue_guardrail"]
+
+    def percent(value: Optional[float]) -> Optional[float]:
+        return 100 * value if value is not None else None
+
+    lower = primary["ci_lower"]
+    return [
+        {
+            "metric": result["metric"], "column": "outcome", "arm_unit": "Percent",
+            "difference_unit": "Percentage points", "method": "Newcombe",
+            "control": percent(primary["control_rate"]), "treatment": percent(primary["treatment_rate"]),
+            "effect": percent(primary["effect"]), "lower": percent(lower), "upper": percent(primary["ci_upper"]),
+            "floor": 0, "status": "Unavailable" if lower is None else ("Pass" if lower > 0 else "Hold"),
+        },
+        {
+            "metric": "Revenue guardrail", "column": revenue["metric_column"], "arm_unit": revenue["unit"],
+            "difference_unit": revenue["unit"], "method": "Welch",
+            "control": revenue["control_mean"], "treatment": revenue["treatment_mean"], "effect": revenue["effect"],
+            "lower": revenue["ci_lower"], "upper": revenue["ci_upper"],
+            "floor": revenue["loss_floor"], "status": revenue["status"],
+        },
+    ]
+
+
+def _joint_table(result: dict) -> list[list[str]]:
+    def amount(value: Optional[float], suffix: str = "", spec: str = ".2f") -> str:
+        if value is None:
+            return "Unavailable"
+        if abs(value) >= 1e6 and spec:
+            spec = "+.4g" if spec.startswith("+") else ".4g"
+        return f"{value:{spec}}{suffix}"
+
+    confidence = 100 * (1 - result["alpha"])
+    rows = [[
+        "Metric", "Control", "Treatment", "Difference",
+        f"{confidence:g}% interval", "Lower bound must exceed", "Check",
+    ]]
+    for index, metric in enumerate(_joint_metrics(result)):
+        arm_suffix, difference_suffix = ("%", " pp") if index == 0 else ("", "")
+        lower, upper, floor = metric["lower"], metric["upper"], metric["floor"]
+        boundary_format = ".2f"
+        interval = "Unavailable"
+        if lower is not None:
+            if (lower > floor) != (float(amount(lower)) > float(amount(floor))):
+                boundary_format = ""
+            interval = f"{amount(lower, spec=boundary_format)} to {amount(upper, difference_suffix, boundary_format)}"
+        name = metric["metric"] if index == 0 else f"{metric['metric']} ({metric['arm_unit']})"
+        rows.append([
+            name, amount(metric["control"], arm_suffix), amount(metric["treatment"], arm_suffix),
+            amount(metric["effect"], difference_suffix, "+.2f"), interval,
+            amount(floor, difference_suffix, boundary_format), metric["status"],
+        ])
+    return rows
+
+
+def _joint_method_note(result: dict) -> str:
+    note = "Differences are treatment minus control. The rate uses a Newcombe interval. Revenue uses a Welch interval."
+    p_value = result["primary"]["p_value"]
+    if p_value is not None:
+        alpha = result["alpha"]
+        note += f" Rate score p-value {_score_prob(p_value, alpha)} (two-sided alpha {alpha:g})."
+    return note
+
+
+def _write_metric_csv(result: dict, path: Path) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow([
+            "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
+            "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
+            "Required lower bound", "Interval method", "Check",
+        ])
+        for metric in _joint_metrics(result):
+            writer.writerow([
+                result["experiment"], metric["metric"], metric["column"], metric["arm_unit"], metric["difference_unit"],
+                metric["control"], metric["treatment"], metric["effect"], 100 * (1 - result["alpha"]),
+                metric["lower"], metric["upper"], metric["floor"], metric["method"], metric["status"],
+            ])
+
+
 def _segment_rows(result: dict) -> list[list[str]]:
     segments = result.get("segments")
     rows = [["Segment", "Control / treatment", "Lift", "Pointwise interval", "Holm p"]]
@@ -145,7 +227,7 @@ def decision_heading(result: dict) -> str:
 def _decision_detail(result: dict) -> str:
     detail = result["decision"]["detail"]
     primary = result["primary"]
-    if primary["p_value"] is None:
+    if "revenue_guardrail" in result or primary["p_value"] is None:
         return detail
     includes_zero = primary["ci_lower"] <= 0 <= primary["ci_upper"]
     crossed = primary["p_value"] <= result["alpha"]
@@ -210,6 +292,8 @@ def _allocation_note(result: dict) -> str:
                 f"(control {audit['missing_control']:,}, treatment {audit['missing_treatment']:,}), "
                 f"{audit['unexpected_outcomes']:,} unexpected IDs and {audit['arm_mismatches']:,} arm mismatches."
             )
+        elif "revenue_guardrail" in result:
+            assigned = f"All {audit['assigned_total']:,} assigned units matched by ID and arm."
     elif scope == "archival_contrast":
         assigned = "This check covers the two groups shown here."
     else:
@@ -259,6 +343,13 @@ def _planning_note(result: dict) -> str:
     if result["design"] == "randomized_pairs":
         note += " This independent-arm calculation is a planning reference. Paired monitoring requires a design-specific power simulation."
     return note
+
+
+def _independent_plan_note(result: dict) -> str:
+    note = f"Planned treatment share {_rate(result['config']['treatment_share'])}. "
+    if result["planned_total"] is not None:
+        note += f"Planned outcome count {result['planned_total']:,}. "
+    return note + _planning_note(result)
 
 
 def _segment_note(result: dict) -> str:
@@ -388,10 +479,16 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
         header_label = "Internal paired analysis"
         disclosure = INTERNAL_WARNING
     disclosure_html = f'<p class="note">{escape(disclosure)}</p>' if disclosure else ""
-    cards = "".join(
-        f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
-        for label, value in _evidence_cards(result)
-    )
+    batch_note = result["config"].get("batch_note")
+    batch_html = f"<p>{escape(batch_note)}</p>" if batch_note else ""
+    if "revenue_guardrail" in result:
+        readout = _html_table(_joint_table(result)) + f'<p class="note">{escape(_joint_method_note(result))}</p>'
+    else:
+        cards = "".join(
+            f'<div class="stat"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
+            for label, value in _evidence_cards(result)
+        )
+        readout = f'<div class="stats">{cards}</div>{_html_table(_observed_rows(result))}'
     segments = ""
     if result["segments"] is not None:
         reference = result["segments"]["reference"]
@@ -443,7 +540,12 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 
     planning = ""
     if not result["archival"]:
-        planning = f'<section class="section"><h2>How many units for the next test?</h2><p>{escape(_planning_note(result))}</p></section>'
+        if result["design"] == "independent":
+            note = escape(_independent_plan_note(result))
+            planning = f'<details class="section"><summary>Plan details</summary><p>{note}</p></details>'
+        else:
+            note = escape(_planning_note(result))
+            planning = f'<section class="section"><h2>How many units for the next test?</h2><p>{note}</p></section>'
 
     source = result["provenance"]
     source_html = escape(_source_note(result))
@@ -455,9 +557,9 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 <title>{escape(result["experiment"])} | Experiment Workbench</title><style>{HTML_CSS}</style></head>
 <body><main>
 <header><div class="meta"><p>Experiment Workbench</p><p>{header_label}</p></div>
-<h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p></header>
+<h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p>{batch_html}</header>
 <section class="section decision {escape(decision["tone"])}"><h2>{escape(decision_heading(result))}</h2><p>{escape(_decision_detail(result))}</p>
-<div class="stats">{cards}</div>{_html_table(_observed_rows(result))}{disclosure_html}</section>
+{readout}{disclosure_html}</section>
 <div class="grid"><section class="section"><h2>Allocation check</h2><p>{escape(_allocation_note(result))}</p>{allocation_details}</section>
 {adjustment}</div>
 {segments}
@@ -535,19 +637,30 @@ def write_pdf(result: dict, path: Path) -> None:
         canvas.drawRightString(letter[0] - 47, 20, f"{document.page:02d}")
 
     story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
+    batch_note = result["config"].get("batch_note")
+    if batch_note:
+        story += [paragraph(batch_note, "small")]
     story.extend([paragraph(decision_heading(result), "section"), paragraph(_decision_detail(result))])
-    cards = _evidence_cards(result)
-    card = Table([[paragraph(value, "card") for _, value in cards],
-                  [paragraph(label, "card_label") for label, _ in cards]], colWidths=[width / len(cards)] * len(cards))
-    card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
-                              ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
-                              ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    story += [Spacer(1, 7), card, Spacer(1, 11), table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
+    joint = "revenue_guardrail" in result
+    if joint:
+        story += [table(_joint_table(result), (0.22, 0.09, 0.11, 0.11, 0.19, 0.18, 0.10)),
+                  Spacer(1, 5), paragraph(_joint_method_note(result), "small")]
+    else:
+        cards = _evidence_cards(result)
+        card = Table([[paragraph(value, "card") for _, value in cards],
+                      [paragraph(label, "card_label") for label, _ in cards]], colWidths=[width / len(cards)] * len(cards))
+        card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(PAPER)),
+                                  ("TOPPADDING", (0, 0), (-1, 0), 9), ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
+                                  ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        story += [Spacer(1, 7), card, Spacer(1, 11), table(_observed_rows(result), (0.46, 0.18, 0.18, 0.18))]
     if _internal_trace(result):
         story += [Spacer(1, 5), paragraph(INTERNAL_WARNING, "small")]
     elif _disclosure_note(result):
         story += [Spacer(1, 5), paragraph(_disclosure_note(result), "small")]
     story += [paragraph("Allocation check", "section"), paragraph(_allocation_note(result))]
+    srm = result["srm"]
+    if joint and srm["applicable"]:
+        story += [paragraph(f"Exact binomial p-value {_prob(srm['p_value'])} at a {_rate(srm['alpha'])} threshold.", "small")]
     if result["cuped_status"]["status"] != "not_requested":
         story += [paragraph("Variance reduction", "section"), paragraph(_cuped_note(result))]
     rows = _segment_rows(result)
@@ -563,7 +676,10 @@ def write_pdf(result: dict, path: Path) -> None:
     if result["design"] == "randomized_pairs":
         story += [paragraph("Paired monitoring", "section"), paragraph(_sequence_note(result))]
     if not result["archival"]:
-        story += [paragraph("How many units for the next test?", "section"), paragraph(_planning_note(result))]
+        if result["design"] == "independent":
+            story += [paragraph("Plan details", "section"), paragraph(_independent_plan_note(result), "small")]
+        else:
+            story += [paragraph("How many units for the next test?", "section"), paragraph(_planning_note(result))]
     if result["archival"]:
         story += [paragraph("Decision scope", "section")]
         story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]
@@ -597,6 +713,8 @@ def write_reports(result: dict, output: Path) -> None:
         write_html(result, stage / "index.html", trace_chart)
         write_pdf(result, stage / "executive-summary.pdf")
         (stage / "results.json").write_text(payload, encoding="utf-8")
+        if "revenue_guardrail" in result:
+            _write_metric_csv(result, stage / "metric-results.csv")
         try:
             stage.rename(output)
         except OSError as error:

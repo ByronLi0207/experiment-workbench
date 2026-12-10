@@ -100,6 +100,36 @@ are ready to run without historical data.
 | `pilot_share` | Optional share of independent-arm units used to estimate the adjustment coefficient. Requires a covariate and adequate rows per arm in both sets. |
 | `min_segment_arm`, `segment_reference` | Default minimum is 100 per arm. When omitted, the reference is the first label in lexical order. |
 | `design` | `independent` (default) uses independent-arm inference. `randomized_pairs` uses the paired sharp-null e-test and requires 50/50 allocation. |
+| `batch_note` | Optional batch description. Use one line of up to 240 characters for assignment dates, follow-up and export date. The HTML, PDF and JSON carry the note. |
+
+## Review conversion and revenue together
+
+Run one fixed-horizon review with the [synthetic checkout inputs](../examples/checkout-plan.json). Both CSVs contain 278 assigned shoppers.
+
+```sh
+abtest-workbench analyze --input examples/checkout-metrics-7d.csv \
+  --config examples/checkout-plan.json \
+  --assignments examples/checkout-assignments.csv --output output/checkout-report
+```
+
+```text
+Hold rollout. The revenue interval lower bound did not clear the loss floor.
+Open output/checkout-report/index.html to review the result and assignment checks.
+```
+
+All 278 shoppers matched by ID and arm. The allocation check gave p = 0.857 for the planned 50/50 split.
+
+| Metric | Control | Treatment | Difference | 95% interval | Lower bound must exceed | Check |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| 7-day purchase conversion | 14.89% | 28.47% | +13.57 pp | 3.89 to 23.03 pp | 0 pp | Pass |
+| Revenue (USD per assigned user) | 23.43 | 22.33 | -1.10 | -26.86 to 24.65 | -1.00 | Hold |
+
+Before seeing outcomes, add `"revenue_guardrail": {"metric_column": "net_revenue_7d_usd", "loss_floor": -1.0}` to the independent plan.
+Use a finite loss floor at or below zero in USD per assigned user. The Newcombe conversion interval must clear zero and the Welch revenue interval must clear the loss floor. Both are two-sided intervals at the plan's confidence level. The decision waits for a matching ledger, a clear allocation check and the planned outcome count.
+
+Export the original shopper key as `unit_id` and the mapped variant as `arm` in both files. In the outcomes file, set `outcome` to 1 when the shopper placed an order and 0 otherwise. Include the revenue column for every assigned shopper, with zero for shoppers who spent nothing. Quote amounts such as `"1,250.00"` and use a decimal point. The example includes ISO and U.S. dates as extra fields. Use `batch_note` for the dates readers need in the report.
+
+The two rows appear in `index.html`, `executive-summary.pdf` and the Excel-ready `metric-results.csv` in the same folder. `results.json` records the plan, input digests and unrounded results. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
 
 ## Check completed pairs
 

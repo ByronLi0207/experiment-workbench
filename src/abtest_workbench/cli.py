@@ -232,6 +232,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = _demo(args)
         else:
             config = read_config(args.config)
+            guardrail = config.revenue_guardrail
+            if guardrail is not None and args.assignments is None:
+                raise ValueError(f"{args.config.name}: revenue_guardrail requires --assignments with the full ledger")
             differences_path = args.reconciliation_output
             if differences_path is not None:
                 if config.design == "randomized_pairs":
@@ -241,7 +244,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     raise ValueError("--reconciliation-output requires --assignments for independent analysis")
             outcome_duplicates = {} if differences_path is not None else None
             assignment_duplicates = {} if differences_path is not None else None
-            rows, digest = load_experiment_csv(args.input, duplicates=outcome_duplicates)
+            rows, digest = load_experiment_csv(
+                args.input, duplicates=outcome_duplicates,
+                revenue_column=guardrail.metric_column if guardrail is not None else None,
+            )
             provenance = {"label": "User-supplied experiment export", "sha256": digest}
             assignments = None
             if args.assignments is not None:
@@ -266,9 +272,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from .report import decision_heading, write_reports
 
         write_reports(result, args.output)
-        effect = result["primary"]["effect"]
-        lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
-        print(f"{decision_heading(result)}: {lift}")
+        if "revenue_guardrail" in result:
+            print(f"{decision_heading(result)}. {result['decision']['detail']}")
+        else:
+            effect = result["primary"]["effect"]
+            lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
+            print(f"{decision_heading(result)}: {lift}")
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         if reconciliation_written:
             print(f"Reconciliation differences saved to {args.reconciliation_output}.")

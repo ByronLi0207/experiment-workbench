@@ -1,0 +1,17 @@
+{
+  "experiment": "Synthetic mobile express checkout",
+  "metric": "7-day purchase conversion",
+  "baseline_rate": 0.12,
+  "absolute_lift": 0.13,
+  "treatment_share": 0.5,
+  "target_power": 0.8,
+  "alpha": 0.05,
+  "srm_alpha": 0.01,
+  "planned_total": 278,
+  "design": "independent",
+  "batch_note": "Assigned November 23-28, 2026. 7-day follow-up. Exported December 6, 2026.",
+  "revenue_guardrail": {
+    "metric_column": "net_revenue_7d_usd",
+    "loss_floor": -1.0
+  }
+}

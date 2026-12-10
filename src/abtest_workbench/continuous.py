@@ -42,7 +42,8 @@ def _csv_rows(path: Path, handle: TextIO) -> Iterator[tuple[int, list[str]]]:
 
 
 def _metric_value(
-    text: str, path: Path, line: int, column: str, number_format: Optional[str],
+    text: str, path: Path, line: int, column: str, number_format: Optional[str], *,
+    suggest_number_format: bool = True,
 ) -> float | Fraction:
     if not text:
         raise _csv_error(
@@ -55,12 +56,14 @@ def _metric_value(
         if math.isfinite(value):
             # Keep the source digits where floats cannot distinguish consecutive integers.
             return Fraction(Decimal(normalized)) if abs(value) >= 2**53 else value
-    raise _csv_error(
-        path, line, column, "expected a finite number. For thousands separators, use 1 to 3 digits with "
+    message = (
+        "expected a finite number. For thousands separators, use 1 to 3 digits with "
         "no leading zero in the first group and exactly three digits in each later group. "
-        'Use a decimal point and quote values with commas, as in "1,250.00". '
-        "For exports with decimal commas, use --number-format decimal-comma."
+        'Use a decimal point and quote values with commas, as in "1,250.00".'
     )
+    if suggest_number_format:
+        message += " For exports with decimal commas, use --number-format decimal-comma."
+    raise _csv_error(path, line, column, message)
 
 
 def _load_arms(
@@ -174,6 +177,16 @@ def analyze_continuous(
                 "effect": None, "ci_lower": None, "ci_upper": None, "p_value": None,
                 "decision": hold, **audit_fields,
             }
+    return {**_welch_result(control, treatment, metric, alpha), **audit_fields}
+
+
+def _welch_result(
+    control: list[float | Fraction], treatment: list[float | Fraction], metric: str, alpha: float,
+) -> dict:
+    n_control, n_treatment = len(control), len(treatment)
+    tail = alpha / 2
+    if tail == 0:
+        raise ValueError("alpha is too small for a two-sided Welch test. Use a larger alpha.")
     if min(n_control, n_treatment) < 2:
         raise ValueError(
             "Welch inference requires at least two rows per arm "
@@ -212,5 +225,4 @@ def analyze_continuous(
         "ci_upper": ci_upper,
         "p_value": p_value,
         "alpha": alpha,
-        **audit_fields,
     }

@@ -45,6 +45,7 @@ Use new paths when a command saves a plan, a report or a differences file.
 | Task | Command | Runbook |
 | --- | --- | --- |
 | Size a conversion test and save the plan | `abtest-workbench plan --baseline 0.10 --lift 0.02 --experiment "Checkout layout" --metric "Purchase conversion" --config-output experiment-plan.json` | [Plan a conversion test](docs/runbook.md#plan-a-conversion-test) |
+| Review conversion and a revenue guardrail | `abtest-workbench analyze --input examples/checkout-metrics-7d.csv --config examples/checkout-plan.json --assignments examples/checkout-assignments.csv --output output/checkout-report` | [Review conversion and revenue together](docs/runbook.md#review-conversion-and-revenue-together) |
 | Check completed pairs as they arrive | `abtest-workbench analyze --input examples/paired.csv --config examples/paired.json --pair-roster examples/paired-roster.csv --output paired-report` | [Check completed pairs](docs/runbook.md#check-completed-pairs) |
 | Estimate the change in an average | `abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue` | [Plan and analyze an average](docs/runbook.md#plan-and-analyze-an-average) |
 | Export differences between assignments and outcomes | `abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv --metric-column net_revenue --assignments examples/reconciliation-assignments.csv --reconciliation-output reconciliation.csv` | [Export assignment differences](docs/runbook.md#export-assignment-differences) |
@@ -66,7 +67,7 @@ See the [runbook](docs/runbook.md#analyze-a-new-experiment) for CSV and plan fie
 
 ## Limits
 
-- One metric and two arms per analysis. Clustered assignment and adaptive allocation need other methods.
+- Two arms and one primary metric. Fixed-horizon conversion reports can include a revenue guardrail. Clustered assignment and adaptive allocation need other methods.
 - The adjusted estimate uses part of the data as a pilot, and its gain can be small.
 - Segment results are exploratory.
 

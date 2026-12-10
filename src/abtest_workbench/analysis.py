@@ -9,7 +9,9 @@ import json
 import math
 import os
 import re
+import sys
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -34,6 +36,22 @@ _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 
 
 @dataclass(frozen=True)
+class RevenueGuardrail:
+    metric_column: str
+    loss_floor: float
+
+    def __post_init__(self) -> None:
+        column = self.metric_column
+        if not isinstance(column, str) or not column.strip() or column.strip().casefold() in {
+            "unit_id", "arm", "outcome", "covariate", "segment", "pair_order",
+        }:
+            raise ValueError("metric_column must name a separate column with revenue in USD per assigned user")
+        floor = self.loss_floor
+        if type(floor) not in (int, float) or not -sys.float_info.max <= floor <= 0:
+            raise ValueError("loss_floor must be a finite number at or below 0 in USD per assigned user")
+
+
+@dataclass(frozen=True)
 class ReportConfig:
     experiment: str
     metric: str
@@ -48,6 +66,8 @@ class ReportConfig:
     min_segment_arm: int = 100
     segment_reference: Optional[str] = None
     design: str = "independent"
+    batch_note: Optional[str] = None
+    revenue_guardrail: Optional[RevenueGuardrail] = None
 
     def __post_init__(self) -> None:
         for field in ("experiment", "metric"):
@@ -77,6 +97,13 @@ class ReportConfig:
             raise ValueError("segment_reference must be a nonempty string")
         if self.design not in ("independent", "randomized_pairs"):
             raise ValueError("design must be 'independent' or 'randomized_pairs'")
+        if self.batch_note is not None and (
+            not isinstance(self.batch_note, str) or not self.batch_note.strip()
+            or len(self.batch_note) > 240 or not self.batch_note.isprintable()
+        ):
+            raise ValueError("batch_note must be one nonempty line of at most 240 printable characters")
+        if self.revenue_guardrail is not None and self.design != "independent":
+            raise ValueError("revenue_guardrail requires the independent design")
         if self.design == "randomized_pairs":
             if self.treatment_share != 0.5:
                 raise ValueError("randomized_pairs requires treatment_share = 0.5")
@@ -98,6 +125,7 @@ class ExperimentRows:
     segment: Optional[np.ndarray] = None
     pair_order: Optional[np.ndarray] = None
     pair_source_lines: Optional[np.ndarray] = None
+    revenue: Optional[list[float | Fraction]] = None
 
 
 @dataclass(frozen=True)
@@ -132,10 +160,20 @@ def read_config(path: Path) -> ReportConfig:
         raise ValueError("config must be a JSON object")
     if {"achieved_power", "baseline_rate", "total_sample"}.issubset(values):
         raise ValueError(f"{path.name} is a sample-size summary. {help_message}")
+    guardrail = values.get("revenue_guardrail")
+    if guardrail is not None:
+        if not isinstance(guardrail, dict):
+            raise ValueError(f"{path.name}: revenue_guardrail must be an object with metric_column and loss_floor")
+        try:
+            values["revenue_guardrail"] = RevenueGuardrail(**guardrail)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{path.name}: invalid revenue_guardrail: {error}") from error
     try:
         return ReportConfig(**values)
     except TypeError as error:
         raise ValueError(f"invalid report config: {error}") from error
+    except ValueError as error:
+        raise ValueError(f"{path.name}: {error}") from error
 
 
 def _csv_error(path: Path, line: int, column: str, message: str) -> ValueError:
@@ -279,10 +317,16 @@ def _covariate_value(text: str, path: Path, line: int) -> float:
 
 
 def load_experiment_csv(
-    path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+    path: Path, *, duplicates: Optional[dict[str, ValueError]] = None, revenue_column: Optional[str] = None,
 ) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
-    payload, fields, rows = _input_csv(path, {"unit_id", "arm", "outcome"})
+    required = {"unit_id", "arm", "outcome"}
+    if revenue_column is not None:
+        from .continuous import _metric_value
+
+        revenue_column = revenue_column.strip().casefold()
+        required.add(revenue_column)
+    payload, fields, rows = _input_csv(path, required)
     unit_ids: list[str] = []
     seen_ids: set[str] = set()
     assignments: list[int] = []
@@ -291,6 +335,7 @@ def load_experiment_csv(
     segments: list[str] = []
     pair_orders: list[int] = []
     pair_source_lines: list[int] = []
+    revenue: list[float | Fraction] = []
     for line, row in rows:
         unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates)
         outcome = row["outcome"].strip()
@@ -299,6 +344,10 @@ def load_experiment_csv(
         unit_ids.append(unit_id)
         assignments.append(arm)
         outcomes.append(int(outcome))
+        if revenue_column is not None:
+            revenue.append(_metric_value(
+                row[revenue_column].strip(), path, line, revenue_column, None, suggest_number_format=False,
+            ))
         if "covariate" in fields:
             covariates.append(_covariate_value(row["covariate"], path, line))
         if "segment" in fields:
@@ -318,6 +367,7 @@ def load_experiment_csv(
             np.asarray(segments, dtype=str) if "segment" in fields else None,
             np.asarray(pair_orders, dtype=np.int64) if "pair_order" in fields else None,
             np.asarray(pair_source_lines, dtype=np.int64) if "pair_order" in fields else None,
+            revenue=revenue if revenue_column is not None else None,
         ),
         hashlib.sha256(payload).hexdigest(),
     )
@@ -679,6 +729,52 @@ def _independent_decision(config: ReportConfig, primary: dict, archival: bool) -
     }
 
 
+def _revenue_readout(rows: ExperimentRows, config: ReportConfig, primary: dict, decision: dict) -> tuple[dict, dict]:
+    from .continuous import _welch_result
+
+    guardrail = config.revenue_guardrail
+    metric = guardrail.metric_column.strip()
+    revenue = {
+        "metric_column": metric,
+        "unit": "USD per assigned user",
+        "loss_floor": guardrail.loss_floor,
+        "status": "Unavailable",
+        "detail": "The revenue interval is withheld because primary inference is unavailable.",
+        **dict.fromkeys(("control_mean", "treatment_mean", "effect", "ci_lower", "ci_upper", "p_value")),
+    }
+    if primary["ci_lower"] is None:
+        return revenue, decision
+
+    control, treatment = [], []
+    for arm, value in zip(rows.treatment, rows.revenue):
+        (treatment if arm else control).append(value)
+    try:
+        revenue.update(_welch_result(control, treatment, metric, config.alpha))
+    except ValueError as error:
+        revenue["detail"] = str(error).rstrip(".") + "."
+    else:
+        passed = revenue["ci_lower"] > guardrail.loss_floor
+        revenue["status"] = "Pass" if passed else "Hold"
+        revenue["detail"] = (
+            "The revenue interval lower bound is above the loss floor." if passed
+            else "The revenue interval lower bound did not clear the loss floor."
+        )
+
+    primary_passed = primary["ci_lower"] > 0
+    if primary_passed and revenue["status"] == "Pass":
+        return revenue, {
+            "status": "Rollout criteria met",
+            "detail": "The primary interval lower bound is above zero and the revenue guardrail passed.",
+            "tone": "signal",
+        }
+    reasons = []
+    if not primary_passed:
+        reasons.append(f"The lower bound for {config.metric} did not clear zero.")
+    if revenue["status"] != "Pass":
+        reasons.append(revenue["detail"])
+    return revenue, {"status": "Hold rollout", "detail": " ".join(reasons), "tone": "hold"}
+
+
 def _paired_decision(sequence: Optional[dict], audit: dict) -> dict:
     if sequence is None:
         details = {
@@ -814,6 +910,11 @@ def analyze(
     include_pair_trace: bool = False,
 ) -> dict:
     """Apply the design and release shareable aggregates unless a private trace is requested."""
+    if config.revenue_guardrail is not None:
+        if assignments is None or archival:
+            raise ValueError("revenue_guardrail requires --assignments for a current independent experiment")
+        if rows.revenue is None or len(rows.revenue) != len(rows.outcome):
+            raise ValueError("revenue_guardrail requires one revenue value in each outcome row")
     paired = config.design == "randomized_pairs"
     if paired:
         if archival:
@@ -859,6 +960,13 @@ def analyze(
     cuped, cuped_status = _cuped_result(rows, config, decision["tone"] == "hold")
     _release_primary(primary, bool(sequence is not None and sequence["trace_included"]))
     public_config = asdict(config)
+    optional_results = {}
+    if config.revenue_guardrail is None:
+        public_config.pop("revenue_guardrail")
+    else:
+        optional_results["revenue_guardrail"], decision = _revenue_readout(rows, config, primary, decision)
+    if config.batch_note is None:
+        public_config.pop("batch_note")
     if segments is None or segments["reference"] is None:
         public_config["segment_reference"] = None
     return {
@@ -889,4 +997,5 @@ def analyze(
         "cuped_status": cuped_status,
         "segments": segments,
         "sequential": sequence,
+        **optional_results,
     }

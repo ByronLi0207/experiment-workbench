@@ -133,7 +133,9 @@ def test_independent_decision_and_public_bundle(tmp_path):
     assert "+12.50 pp" in pages[0].extract_text()
     pdf = "\n".join(page.extract_text() for page in pages)
     assert "Variance reduction" not in pdf
-    assert "How many units for the next test?" in pdf
+    assert "<summary>Plan details</summary>" in html
+    assert "Plan details" in pdf
+    assert "How many units for the next test?" not in pdf
 
 
 @pytest.fixture
