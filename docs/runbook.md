@@ -1,6 +1,211 @@
 # Analyst runbook
 
+Follow the [README setup](../README.md#analyze-a-test) to install the command and get the example files. Run these commands from the repository root.
+
+## Plan a conversion test
+
+```sh
+abtest-workbench plan --baseline 0.10 --lift 0.02 \
+  --experiment "Checkout layout" --metric "Purchase conversion" \
+  --config-output experiment-plan.json
+```
+
+```text
+Plan for 7,682 units (3,841 control, 3,841 treatment).
+Use experiment-plan.json with analyze --config.
+```
+
+`--config-output` saves a new file for `analyze --config` with the planned total and its assumptions. Use it for a binary test with a positive target lift. The defaults are 80% power, a 5% two-sided level and a 50/50 split. `--power`, `--alpha` and `--treatment-share` change them. Use `--details` for the numerical planning summary as JSON.
+If the config file already exists, the command exits with code 2.
+
+To change the power, significance level and treatment share, run this command.
+
+```sh
+abtest-workbench plan --baseline 0.10 --lift 0.02 \
+  --power 0.90 --alpha 0.01 --treatment-share 0.40 --details
+```
+
+## Analyze a new experiment
+
+Start with the [example report command](../README.md#analyze-a-test) and the files in `examples/`.
+
+Choose a new directory for `--output` on each run. The report also includes `executive-summary.pdf` and `results.json`. `--assignments` is the optional list of randomized units. The report compares it with the outcome export to check for missing units and mismatched assignments.
+
+1. Before launch, record the baseline rate, detectable absolute lift, arm
+   allocation, alpha, outcome maturity window, decision rule and a fixed horizon
+   or a paired stopping rule. Choose any precision covariate, pilot fraction,
+   segment field and segment reference before inspecting treatment outcomes.
+2. Keep real-data inputs and outputs in the Git-ignored `private/` directory.
+   For an independent test, export the full randomized-unit assignment ledger
+   before filtering on exposure or outcomes. Separately, export one outcome row
+   per eligible unit with a mature outcome window. Encode events as `1` and
+   true non-events as `0`.
+3. [Save an independent plan](#plan-a-conversion-test) with `plan --config-output`, or edit
+   [the independent plan](../examples/experiment.json).
+   For paired monitoring, start with [the paired plan](../examples/paired.json).
+   Record the assigned units, arms and pair order before inspecting outcomes.
+   Keep that roster separate from the completed-outcome export.
+
+For a fixed-horizon test, lock the planned cohort using the eligibility rule,
+enrollment order and sample size specified before looking at outcomes. Export
+assignments for that cohort, then export outcomes for the same units after
+their agreed follow-up window. Keep absent outcomes distinct from recorded
+non-events. The analysis holds the fixed-horizon decision if the number of
+outcomes differs from `planned_total`, including when a later export adds units.
+
+```sh
+uv run --locked abtest-workbench analyze \
+  --input private/experiment.csv --config private/analysis-plan.json \
+  --assignments private/assignments.csv --output private/checkout-report
+```
+
+The optional `--assignments` CSV contains `unit_id,arm` for every randomized
+unit in the independent test. The audit screens ledger counts for SRM and
+reconciles missing outcomes, unexpected IDs and arm mismatches. Incomplete or
+inconsistent exports produce an audit-only decision. An export with a single
+arm retains its counts and allocation audit. Without a ledger, the allocation
+screen covers only the outcome export.
+
+| CSV header | Required when | Meaning |
+| --- | --- | --- |
+| `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
+| `arm` | Always | `control` or `treatment`, with case and outer spaces ignored. |
+| `outcome` | Always | Literal `0` or `1`. |
+| `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
+| `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
+| `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
+
+CSV headers and arm values ignore case and outer spaces. Quote amounts with thousands separators, such as `"1,250.00"`. Fill each required cell with the value from your export.
+
+Unrecognized columns are ignored, but fields reserved for the other design
+are rejected. Fill every outcome and
+every covariate or segment cell when its column is present. Duplicate IDs
+and incomplete pairs raise an error. A `pair_order` column requires the
+paired design. The CSV may be
+unordered because `pair_order` provides the prespecified sequence. Do not
+renumber pairs based on when favorable outcomes appear. The
+[independent example](../README.md#analyze-a-test) and [paired example](#check-completed-pairs)
+are ready to run without historical data.
+
+| JSON field | Guidance |
+| --- | --- |
+| `experiment`, `metric` | Short names that appear in the report. |
+| `baseline_rate`, `absolute_lift` | Fractions. For 10% baseline and a two-point lift, enter `0.10` and `0.02`. |
+| `treatment_share`, `alpha`, `target_power` | Default to `0.5`, `0.05`, and `0.8`. |
+| `srm_alpha` | Allocation audit threshold, default `0.01`. |
+| `planned_total` | Independent design only. The predeclared total must match the analyzed outcome count for fixed-horizon inference. |
+| `pilot_share` | Optional share of independent-arm units used to estimate the adjustment coefficient. Requires a covariate and adequate rows per arm in both sets. |
+| `min_segment_arm`, `segment_reference` | Default minimum is 100 per arm. When omitted, the reference is the first label in lexical order. |
+| `design` | `independent` (default) uses independent-arm inference. `randomized_pairs` uses the paired sharp-null e-test and requires 50/50 allocation. |
+
+## Check completed pairs
+
+For paired monitoring, supply the predeclared roster and the completed pairs.
+
+```sh
+abtest-workbench analyze --input examples/paired.csv \
+  --config examples/paired.json --pair-roster examples/paired-roster.csv \
+  --output paired-report
+```
+
+```text
+Sequential threshold crossed: +20.62 pp observed lift
+Open paired-report/index.html to review the result and assignment checks.
+```
+
+To monitor your own experiment, use its plan, outcome export and roster.
+
+```sh
+uv run --locked abtest-workbench analyze \
+  --input private/paired-outcomes.csv --config private/paired-plan.json \
+  --pair-roster private/paired-roster.csv --output private/paired-report
+```
+
+The paired roster contains `unit_id,arm,pair_order`, with both units of every
+predeclared pair and no outcome. The outcome export must match the roster
+prefix by unit, arm and order. Later roster pairs may be pending. A missing
+roster or a mismatch yields an audit hold. The software checks the match and
+records the roster digest. The experiment owner records when the roster was
+frozen and how pairs were randomized and revealed.
+
+Paired mode assumes an independent fair treatment coin for every preformed
+pair and a fixed ordering and follow-up rule. It reports the raw difference
+descriptively. Independent-arm power is supplied as a reference. The default
+bundle omits pair-by-pair evidence and suppresses small outcome cells.
+
+### Keep a private pair trace
+
+For authorized internal monitoring, add `--include-pair-trace` and keep the new
+bundle under `private/`. The HTML, JSON and monitoring chart in that bundle can
+reveal individual outcomes. Successive aggregate snapshots can also disclose
+incremental results when a recipient knows the order of the pairs.
+
+Try this with the synthetic example from the repository root.
+
+```sh
+abtest-workbench analyze --input examples/paired.csv \
+  --config examples/paired.json --pair-roster examples/paired-roster.csv \
+  --include-pair-trace --output private/paired-trace
+```
+
+## Plan and analyze an average
+
+Use one row per randomized unit at the planned end of an independent two-arm test. Include zero revenue for users who spent nothing. Supply `--assignments` to check the arm split and outcome coverage before computing the Welch interval.
+
+Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units.
+
+```sh
+abtest-workbench plan --sd 100 --mde 10
+abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue
+```
+
+```text
+Plan for 3,142 units (1,571 control, 1,571 treatment).
+Use --details for JSON.
+Estimated average difference in net_revenue: +50 (treatment minus control).
+95% confidence interval: -337.6 to 437.6.
+Analyzed 8 control and 10 treatment rows. Use --details for JSON.
+```
+
+The effect is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
+
+## Export assignment differences
+
+Run from the cloned repository root. This synthetic checkout export has a missing outcome, a wrong arm, and an ID outside the assignment ledger.
+
+```sh
+abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv \
+  --metric-column net_revenue --assignments examples/reconciliation-assignments.csv \
+  --reconciliation-output reconciliation.csv
+```
+
+```text
+Hold for assignment reconciliation. Resolve outcome records with unexpected unit IDs or inconsistent arms before estimating effects.
+Reconciliation differences saved to reconciliation.csv.
+```
+
+The ledger needs `unit_id,arm`. Use `--treatment-share` for a planned split other than 50/50. With the ledger, continuous analysis holds for any missing or mismatched outcome or a flagged allocation check. `--details` includes the allocation test and the fraction of IDs with an outcome for each assigned arm.
+
+The private CSV has `unit_id,issue,assigned_arm,observed_arm`, one row per affected ID. Multiple issues or arms use `|` as a separator. The command writes only when it finds unit differences and requires a new file path.
+
+Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or `--pair-roster`. The paired check covers the observed prefix and includes order differences. Duplicate IDs still return code 2 after writing the differences.
+
 ## Reproduce the sample
+
+![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](figures/sample-report-preview.png)
+
+On the [HTML sample's GitHub file page](../sample/sample-report.html), choose **Download raw file** and open the downloaded HTML in a browser. You can also open the [PDF summary](../sample/executive-summary.pdf).
+
+Run the demo to rebuild the report under `output/demo/`. The first run downloads and verifies the 4 MB CSV from the [2008 MineThatData challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html). The publisher provides the file for public analysis and gives no explicit redistribution license. See the [data notes](../data/README.md).
+
+```sh
+abtest-workbench demo
+```
+
+```text
+Retrospective evidence: +7.66 pp observed lift
+Open output/demo/index.html to review the result and assignment checks.
+```
 
 Have Python 3.9 or newer and [uv](https://docs.astral.sh/uv/) available. From the
 repository root, run:
@@ -27,96 +232,6 @@ If the source is unavailable, obtain the original publisher file in accordance
 with [the data notes](../data/README.md), place it at `.cache/hillstrom.csv`, and
 run offline. A checksum error indicates that the copy differs from the
 documented version.
-
-## Analyze a new experiment
-
-1. Before launch, record the baseline rate, detectable absolute lift, arm
-   allocation, alpha, outcome maturity window, decision rule and a fixed horizon
-   or a paired stopping rule. Choose any precision covariate, pilot fraction,
-   segment field and segment reference before inspecting treatment outcomes.
-2. Keep real-data inputs and outputs in the Git-ignored `private/` directory.
-   For an independent test, export the full randomized-unit assignment ledger
-   before filtering on exposure or outcomes. Separately, export one outcome row
-   per eligible unit with a mature outcome window. Encode events as `1` and
-   true non-events as `0`.
-3. Save an independent plan with `plan --config-output` as shown in the
-   [README](../README.md#plan-a-test), or edit
-   [the independent plan](../examples/experiment.json).
-   For paired monitoring, start with [the paired plan](../examples/paired.json).
-   Record the assigned units, arms and pair order before inspecting outcomes.
-   Keep that roster separate from the completed-outcome export.
-
-For a fixed-horizon test, lock the planned cohort using the eligibility rule,
-enrollment order and sample size specified before looking at outcomes. Export
-assignments for that cohort, then export outcomes for the same units after
-their agreed follow-up window. Keep absent outcomes distinct from recorded
-non-events. The analysis holds the fixed-horizon decision if the number of
-outcomes differs from `planned_total`, including when a later export adds units.
-
-```sh
-uv run --locked abtest-workbench analyze \
-  --input private/experiment.csv --config private/analysis-plan.json \
-  --assignments private/assignments.csv --output private/checkout-report
-```
-
-The optional `--assignments` CSV contains `unit_id,arm` for every randomized
-unit in the independent test. The audit screens ledger counts for SRM and
-reconciles missing outcomes, unexpected IDs and arm mismatches. Incomplete or
-inconsistent exports produce an audit-only decision. An export with a single
-arm retains its counts and allocation audit. Without a ledger, the allocation
-screen covers only the outcome export.
-
-```sh
-uv run --locked abtest-workbench analyze \
-  --input private/paired-outcomes.csv --config private/paired-plan.json \
-  --pair-roster private/paired-roster.csv --output private/paired-report
-```
-
-The paired roster contains `unit_id,arm,pair_order`, with both units of every
-predeclared pair and no outcome. The outcome export must match the roster
-prefix by unit, arm and order. Later roster pairs may be pending. A missing
-roster or a mismatch yields an audit hold. The software checks the match and
-records the roster digest. The experiment owner records when the roster was
-frozen and how pairs were randomized and revealed.
-
-| CSV header | Required when | Meaning |
-| --- | --- | --- |
-| `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
-| `arm` | Always | `control` or `treatment`, with case and outer spaces ignored. |
-| `outcome` | Always | Literal `0` or `1`. |
-| `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
-| `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
-| `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
-
-Headers ignore case and outer spaces. Unrecognized columns are ignored, but
-fields reserved for the other design are rejected. Quote covariate values
-with thousands separators, such as `"1,250.00"`. Fill every outcome and
-every covariate or segment cell when its column is present. Duplicate IDs
-and incomplete pairs raise an error. A `pair_order` column requires the
-paired design. The CSV may be
-unordered because `pair_order` provides the prespecified sequence. Do not
-renumber pairs based on when favorable outcomes appear. The two synthetic
-examples in the [README](../README.md) are ready to run without historical data.
-
-| JSON field | Guidance |
-| --- | --- |
-| `experiment`, `metric` | Short names that appear in the report. |
-| `baseline_rate`, `absolute_lift` | Fractions. For 10% baseline and a two-point lift, enter `0.10` and `0.02`. |
-| `treatment_share`, `alpha`, `target_power` | Default to `0.5`, `0.05`, and `0.8`. |
-| `srm_alpha` | Allocation audit threshold, default `0.01`. |
-| `planned_total` | Independent design only. The predeclared total must match the analyzed outcome count for fixed-horizon inference. |
-| `pilot_share` | Optional share of independent-arm units used to estimate the adjustment coefficient. Requires a covariate and adequate rows per arm in both sets. |
-| `min_segment_arm`, `segment_reference` | Default minimum is 100 per arm. When omitted, the reference is the first label in lexical order. |
-| `design` | `independent` (default) uses independent-arm inference. `randomized_pairs` uses the paired sharp-null e-test and requires 50/50 allocation. |
-
-Paired mode assumes an independent fair treatment coin for every preformed
-pair and a fixed ordering and follow-up rule. It reports the raw difference
-descriptively. Independent-arm power is supplied as a reference. The default
-bundle omits pair-by-pair evidence and suppresses small outcome cells. For
-authorized internal monitoring, add `--include-pair-trace` and keep the new
-bundle under `private/`. The HTML, JSON and monitoring chart in that bundle can
-reveal individual outcomes. Successive aggregate snapshots can also disclose
-incremental results when a recipient knows the order of the pairs.
 
 ## Review and hand off
 
