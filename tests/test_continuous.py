@@ -1,4 +1,4 @@
-"""Verify continuous analysis against an independent Welch implementation."""
+"""Verify continuous analysis and planning against independent implementations."""
 
 import json
 from pathlib import Path
@@ -118,3 +118,91 @@ def test_inference_requires_enough_observations_and_variation(tmp_path, capsys, 
     assert code == 2
     assert output.out == ""
     assert reason in output.err.lower()
+
+
+@pytest.mark.parametrize(
+    ("sd", "mde", "power", "alpha", "per_arm", "achieved"),
+    [
+        (100, 10, .80, .05, 1571, .8000666820513790),
+        (30, 8, .90, .01, 421, .9006895902848902),
+        (10, 3, .34, .30, 5, .34902800833023184),
+    ],
+)
+def test_continuous_plan_matches_r_power_t_test(capsys, sd, mde, power, alpha, per_arm, achieved):
+    # Base R power.t.test(delta=mde, sd=sd, power=power, sig.level=alpha,
+    #                      type="two.sample", strict=TRUE).
+    # Round n up and call power.t.test again with that integer n for achieved power.
+    code = main([
+        "plan", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--alpha", str(alpha),
+    ])
+    assert code == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert (result["n_control"], result["n_treatment"], result["total_sample"]) == (per_arm, per_arm, 2 * per_arm)
+    assert result["achieved_power"] == pytest.approx(achieved, abs=1e-9)
+    assert result["achieved_power"] >= power
+    assert result["sd"] == sd
+    assert result["mde"] == mde
+    assert result["target_power"] == power
+    assert result["alpha"] == alpha
+    assert result["treatment_share"] == .5
+
+
+@pytest.mark.parametrize(
+    ("sd", "mde", "power", "share", "control", "treatment", "achieved"),
+    [
+        (20, 6, .8, .3, 293, 125, .80002526096690874),
+        (1, 3, .5, .97, 2, 3, .60229461176728805),
+    ],
+)
+def test_continuous_plan_unequal_allocation(capsys, sd, mde, power, share, control, treatment, achieved):
+    # In base R, enumerate integer totals from 4 using the rounded allocation.
+    # Use qt(1-alpha/2, nc+nt-2) and both rejection tails from pt() with
+    # noncentrality mde/(sd*sqrt(1/nc+1/nt)).
+    code = main([
+        "plan", "--sd", str(sd), "--mde", str(mde), "--power", str(power), "--treatment-share", str(share),
+    ])
+    assert code == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert (result["n_control"], result["n_treatment"], result["total_sample"]) == (
+        control, treatment, control + treatment,
+    )
+    assert result["achieved_power"] == pytest.approx(achieved, abs=1e-9)
+    assert result["treatment_share"] == share
+
+
+def test_binary_plan_cli_keeps_existing_results(capsys):
+    assert main(["plan", "--baseline", "0.10", "--lift", "0.02"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert (result["n_control"], result["n_treatment"], result["total_sample"]) == (3841, 3841, 7682)
+    assert result["achieved_power"] == pytest.approx(.8000165286163741)
+    assert result["baseline_rate"] == .1
+    assert result["absolute_lift"] == pytest.approx(.02)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--sd", "100"], "--mde"),
+        (["--baseline", ".1"], "--lift"),
+        (["--baseline", ".1", "--lift", ".02", "--sd", "100", "--mde", "10"], "--sd"),
+        (["--sd", "0", "--mde", "10"], "sd"),
+        (["--sd", "nan", "--mde", "10"], "sd"),
+        (["--sd", "100", "--mde", "-10"], "mde"),
+        (["--sd", "100", "--mde", "inf"], "mde"),
+        (["--sd", "100", "--mde", "10", "--power", ".04"], "power"),
+        (["--sd", "100", "--mde", "10", "--alpha", "1"], "alpha"),
+        (["--sd", "100", "--mde", "10", "--treatment-share", "0"], "treatment"),
+    ],
+)
+def test_plan_reports_invalid_inputs(capsys, arguments, message):
+    code = main(["plan", *arguments])
+    assert code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert message in output.err

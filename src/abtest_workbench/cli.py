@@ -12,7 +12,7 @@ from typing import Optional, Sequence
 from . import __version__
 from .analysis import ExperimentRows, ReportConfig, analyze, load_experiment_csv, read_config
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
-from .statistics import plan_sample_size
+from .statistics import plan_continuous_sample_size, plan_sample_size
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -47,8 +47,10 @@ def _parser() -> argparse.ArgumentParser:
     continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
 
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
-    plan.add_argument("--baseline", type=float, required=True)
-    plan.add_argument("--lift", type=float, required=True, help="absolute lift as a probability, e.g. 0.02")
+    plan.add_argument("--baseline", type=float, help="binary baseline probability, used with --lift")
+    plan.add_argument("--lift", type=float, help="absolute lift as a probability, e.g. 0.02")
+    plan.add_argument("--sd", type=float, help="common within-arm standard deviation, used with --mde")
+    plan.add_argument("--mde", type=float, help="minimum detectable difference in the metric's units")
     plan.add_argument("--treatment-share", type=float, default=0.5)
     plan.add_argument("--power", type=float, default=0.8)
     plan.add_argument("--alpha", type=float, default=0.05)
@@ -102,10 +104,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "plan":
-            plan = plan_sample_size(
-                args.baseline, args.lift, target_power=args.power, alpha=args.alpha, treatment_share=args.treatment_share,
-            )
-            print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
+            options = dict(target_power=args.power, alpha=args.alpha, treatment_share=args.treatment_share)
+            binary = (args.baseline, args.lift)
+            continuous = (args.sd, args.mde)
+            if None not in binary and continuous == (None, None):
+                plan = plan_sample_size(*binary, **options)
+                print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
+            elif None not in continuous and binary == (None, None):
+                plan = plan_continuous_sample_size(*continuous, **options)
+                print(json.dumps(plan, sort_keys=True, allow_nan=False))
+            else:
+                raise ValueError("plan requires either --baseline and --lift or --sd and --mde")
             return 0
 
         if args.command == "analyze-continuous":

@@ -1,4 +1,4 @@
-"""Fixed-horizon statistics for one binary outcome per randomized unit."""
+"""Fixed-horizon statistics for outcomes measured per randomized unit."""
 
 import math
 import operator
@@ -61,9 +61,9 @@ def _planning_inputs(baseline_rate, absolute_lift, alpha, treatment_share):
     return control, treatment, lift, alpha, share
 
 
-def _arm_sizes(total, treatment_share):
+def _arm_sizes(total, treatment_share, *, minimum=1):
     n_treatment = math.floor(total * treatment_share + 0.5)
-    n_treatment = min(max(n_treatment, 1), total - 1)
+    n_treatment = min(max(n_treatment, minimum), total - minimum)
     return total - n_treatment, n_treatment
 
 
@@ -157,6 +157,67 @@ def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, 
         "achieved_power": achieved_power,
         "min_expected_cell": min_cell,
         "sparse": min_cell < 5,
+    }
+
+
+def plan_continuous_sample_size(sd, mde, target_power=.80, alpha=.05, treatment_share=.5):
+    """Size a two-sided pooled two-sample t test with a common population SD.
+
+    Equal allocation keeps the arm sizes equal. Other allocations use the
+    nearest treatment count with half-up ties and at least two units per arm.
+    """
+    sd, mde = float(sd), float(mde)
+    for value, name in ((sd, "sd"), (mde, "mde")):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    alpha = _probability(alpha, "alpha")
+    target_power = _probability(target_power, "target_power")
+    share = _probability(treatment_share, "treatment_share")
+    if target_power <= alpha:
+        raise ValueError("target_power must be greater than alpha")
+    effect_size = mde / sd
+    if not math.isfinite(effect_size) or effect_size == 0 or alpha / 2 == 0:
+        raise ValueError("mde / sd or alpha is outside the supported planning range")
+
+    # Search the integer designs directly. Within this allocation rule both
+    # arm sizes are nondecreasing, so power increases with sample size.
+    step = 2 if share == .5 else 1
+
+    def design_at(size):
+        total = step * size
+        n_control, n_treatment = _arm_sizes(total, share, minimum=2)
+        degrees = total - 2
+        cutoff = stats.t.isf(alpha / 2, degrees)
+        noncentrality = effect_size / math.sqrt(1 / n_control + 1 / n_treatment)
+        power = float(stats.nct.sf(cutoff, degrees, noncentrality) + stats.nct.cdf(-cutoff, degrees, noncentrality))
+        if not math.isfinite(power):
+            raise ValueError("could not compute t-test power within the supported numeric range")
+        return n_control, n_treatment, power
+
+    limit = 2**52 // step
+    lower = upper = 4 // step
+    while design_at(upper)[2] < target_power:
+        if upper == limit:
+            raise ValueError("required sample exceeds the supported planning range")
+        lower, upper = upper + 1, min(2 * upper, limit)
+    while lower < upper:
+        middle = (lower + upper) // 2
+        if design_at(middle)[2] < target_power:
+            lower = middle + 1
+        else:
+            upper = middle
+
+    n_control, n_treatment, achieved_power = design_at(lower)
+    return {
+        "sd": sd,
+        "mde": mde,
+        "target_power": target_power,
+        "alpha": alpha,
+        "treatment_share": share,
+        "n_control": n_control,
+        "n_treatment": n_treatment,
+        "total_sample": n_control + n_treatment,
+        "achieved_power": achieved_power,
     }
 
 

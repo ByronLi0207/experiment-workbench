@@ -51,11 +51,11 @@ A paired design, where units are matched in pairs and results arrive pair by pai
 
 Use one row per randomized unit at the planned end of an independent two-arm test. Verify allocation and outcome coverage first. Include zero revenue for users who spent nothing.
 
-```sh
-abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue
-```
-
-```json
+Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units. Power is for a two-sided pooled t test.
+```console
+$ abtest-workbench plan --sd 100 --mde 10
+{"achieved_power": 0.800066682051053, "alpha": 0.05, "mde": 10.0, "n_control": 1571, "n_treatment": 1571, "sd": 100.0, "target_power": 0.8, "total_sample": 3142, "treatment_share": 0.5}
+$ abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue
 {
   "metric_column": "net_revenue",
   "n_control": 8,
