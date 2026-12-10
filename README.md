@@ -8,11 +8,11 @@ For growth analysts who can export one row per user. Work out how many users an 
 pip install git+https://github.com/ByronLi0207/experiment-workbench
 ```
 
-Use Python 3.9 or newer with Git and pip. Run the install in your Python environment.
+Use Python 3.9 or newer with Git and pip.
 
 ## Analyze a test
 
-Get the example files from the repository and run the file-based examples below from its root. The pip install supplies the command.
+Clone the repository and run the example from its root.
 
 ```sh
 git clone https://github.com/ByronLi0207/experiment-workbench
@@ -30,48 +30,30 @@ Evidence of a higher rate: +15.42 pp observed lift
 Open report/index.html to review the result and assignment checks.
 ```
 
-Treatment's conversion rate was 15.42 percentage points higher than control's in this export.
-Open `report/index.html` for the confidence interval, p-value and assignment checks.
-The report also includes `executive-summary.pdf` and `results.json`.
-
 ![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](docs/figures/sample-report-preview.png)
 
 Preview from the historical email experiment. On the [HTML sample's file page](sample/sample-report.html), choose **Download raw file** and open it in a browser. You can also open the [PDF summary](sample/executive-summary.pdf).
 
 ## More commands
 
-Use new paths when a command saves a plan, a report or a differences file.
+After installing with pip, run these commands from the clone root. For the fundraising case, prepare the CSV in an empty directory and run the command there.
 
-| Task | Command | Runbook |
-| --- | --- | --- |
-| Size a conversion test and save the plan | `abtest-workbench plan --baseline 0.10 --lift 0.02 --experiment "Checkout layout" --metric "Purchase conversion" --config-output experiment-plan.json` | [Plan a conversion test](docs/runbook.md#plan-a-conversion-test) |
-| Review conversion and a revenue guardrail | `abtest-workbench analyze --input examples/checkout-metrics-7d.csv --config examples/checkout-plan.json --assignments examples/checkout-assignments.csv --output output/checkout-report` | [USD example](docs/runbook.md#review-conversion-and-revenue-together) · [CAD example](docs/runbook.md#review-a-canadian-checkout-batch) |
-| Check completed pairs as they arrive | `abtest-workbench analyze --input examples/paired.csv --config examples/paired.json --pair-roster examples/paired-roster.csv --output paired-report` | [Check completed pairs](docs/runbook.md#check-completed-pairs) |
-| Estimate the change in an average | `abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue` | [Plan and analyze an average](docs/runbook.md#plan-and-analyze-an-average) |
-| Export differences between assignments and outcomes | `abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv --metric-column net_revenue --assignments examples/reconciliation-assignments.csv --reconciliation-output reconciliation.csv` | [Export assignment differences](docs/runbook.md#export-assignment-differences) |
+| Task | Command |
+| --- | --- |
+| [Size a conversion test](docs/runbook.md#plan-a-conversion-test) | `abtest-workbench plan --baseline 0.10 --lift 0.02 --config-output plan.json` |
+| [Check a revenue guardrail](docs/runbook.md#review-conversion-and-revenue-together) | `abtest-workbench analyze --help` |
+| [Estimate a change in an average](docs/runbook.md#plan-and-analyze-an-average) | `abtest-workbench analyze-continuous --help` |
+| [Run a real fundraising case](docs/case-fundraising.md#prepare-the-export) | `abtest-workbench analyze-continuous --input donations.csv --metric-column donation_usd` |
 
-See the [runbook](docs/runbook.md) for more planning options, private pair traces and [how to rebuild the historical sample](docs/runbook.md#reproduce-the-sample).
-
-See a real direct-mail A/B test in the [fundraising case](docs/case-fundraising.md).
+The [usage guide](docs/runbook.md) has full commands and example output.
 
 ## Input format
 
-- Use one CSV row per randomized unit with a unique `unit_id` and an `arm` of `control` or `treatment`.
-- Use `outcome` values `0` or `1` for conversion, or a numeric metric column for an average.
-- For CUPED, include a pre-experiment `covariate` and set `pilot_share` in the plan. `segment` is optional.
-- For fixed-horizon inference, save the planned outcome count as `planned_total` in the JSON plan.
-- CSV headers and arm values ignore case and outer spaces. Quote numbers containing commas and fill all required cells.
-- For continuous metrics, use a decimal point or [choose the number format](docs/runbook.md#plan-and-analyze-an-average).
-
-See the [runbook](docs/runbook.md#analyze-a-new-experiment) for CSV and plan fields.
+See the [CSV and plan fields](docs/runbook.md#analyze-a-new-experiment) and [number formats](docs/runbook.md#plan-and-analyze-an-average).
 
 ## Limits
 
-- Two arms and one primary metric. Fixed-horizon conversion reports can include a revenue guardrail. Clustered assignment and adaptive allocation need other methods.
-- The adjusted estimate uses part of the data as a pilot, and its gain can be small.
-- Segment results are exploratory.
-
-See the [methodology](docs/methodology.md) for the statistical assumptions and the paired monitoring simulation.
+Use two arms and one primary metric. See the [methodology](docs/methodology.md) for assumptions and limits.
 
 ## Tests
 

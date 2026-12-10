@@ -1,8 +1,20 @@
 # Analyst runbook
 
 Follow the README to [install the command](../README.md#install) and [get the example files](../README.md#analyze-a-test). Run these commands from the repository root.
+For an example with published data, see the [fundraising case](case-fundraising.md#prepare-the-export).
 
 ## Plan a conversion test
+
+```sh
+abtest-workbench plan --baseline 0.10 --lift 0.02 --config-output plan.json
+```
+
+```text
+Plan for 7,682 units (3,841 control, 3,841 treatment).
+Use plan.json with analyze --config.
+```
+
+To name the experiment and metric in the saved plan, add these options.
 
 ```sh
 abtest-workbench plan --baseline 0.10 --lift 0.02 \
@@ -105,6 +117,8 @@ are ready to run without historical data.
 | `batch_note` | Optional batch description. Use one line of up to 240 characters for assignment dates, follow-up and export date. The HTML, PDF and JSON carry the note. |
 
 ## Review conversion and revenue together
+
+Run `abtest-workbench analyze --help` to list the options. The help shows `--input INPUT`, `--config CONFIG` and `--output OUTPUT` as required.
 
 Run one fixed-horizon review with the [synthetic checkout inputs](../examples/checkout-plan.json). Both CSVs contain 278 assigned shoppers.
 
@@ -211,6 +225,8 @@ abtest-workbench analyze --input examples/paired.csv \
 
 ## Plan and analyze an average
 
+Run `abtest-workbench analyze-continuous --help` to list the options, including `--metric-column METRIC_COLUMN` and `--number-format`.
+
 Use one row per randomized unit at the planned end of an independent two-arm test. Include zero revenue for users who spent nothing. Supply `--assignments` to check the arm split and outcome coverage before computing the Welch interval.
 
 Plan with a common within-arm standard deviation and a minimum detectable difference in the metric's units.
@@ -306,8 +322,9 @@ documented version.
   estimate for the primary decision. Compare raw and adjusted precision on
   the same held-out CUPED cohort. Sparse held-out cohorts have no nominal CUPED
   tests or intervals.
-- Discuss subgroup interaction contrasts when lift varies by segment. Review
-  the Holm-adjusted p-values and pointwise intervals together. Share the
+- Treat segment results as exploratory. Discuss subgroup interaction contrasts
+  when lift varies by segment. Review the Holm-adjusted p-values and pointwise
+  intervals together. Share the
   suppressed report only after checking labels and complementary disclosures
   against your organization's data policy.
 - Use the outcome and interval within the agreed decision criteria. Cost,
