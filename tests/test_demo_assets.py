@@ -14,9 +14,9 @@ SCRIPT = ROOT / "scripts" / "verify-demo.py"
 @pytest.fixture
 def bundle(tmp_path):
     for snapshot, generated in (
-        ("deliverables/sample-report.html", "index.html"),
-        ("deliverables/sample-results.json", "results.json"),
-        ("deliverables/executive-summary.pdf", "executive-summary.pdf"),
+        ("sample/sample-report.html", "index.html"),
+        ("sample/sample-results.json", "results.json"),
+        ("sample/executive-summary.pdf", "executive-summary.pdf"),
         ("docs/figures/false-positive-rates.png", "false-positive-rates.png"),
     ):
         shutil.copyfile(ROOT / snapshot, tmp_path / generated)

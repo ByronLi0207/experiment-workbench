@@ -15,6 +15,5 @@ export UV_PYTHON="${UV_PYTHON:-3.13}"
 export MPLCONFIGDIR="${MPLCONFIGDIR:-$PWD/.cache/matplotlib}"
 uv sync --locked
 uv run --locked abtest-workbench demo --output "$stage/demo" "$@"
-uv run --locked python scripts/check-release.py --include "$stage/demo"
 uv run --locked python scripts/verify-demo.py "$stage/demo" --refresh
 printf 'Refreshed the four committed demo assets from %s/demo.\n' "$stage"

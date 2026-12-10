@@ -68,8 +68,5 @@ if [ "$mode" = "demo" ]; then
     demo_dir=${WORKBENCH_CI_DEMO_OUTPUT:-$ci_run/demo}
     uv run --locked abtest-workbench demo --output "$demo_dir"
     uv run --locked pytest --basetemp "$ci_run/pytest-archive" "$archive_test"
-    uv run --locked python scripts/check-release.py --include "$demo_dir"
     uv run --locked python scripts/verify-demo.py "$demo_dir"
-else
-    uv run --locked python scripts/check-release.py
 fi

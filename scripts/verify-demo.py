@@ -21,9 +21,9 @@ from pypdf.errors import PdfReadError
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = {
-    "index.html": ROOT / "deliverables/sample-report.html",
-    "results.json": ROOT / "deliverables/sample-results.json",
-    "executive-summary.pdf": ROOT / "deliverables/executive-summary.pdf",
+    "index.html": ROOT / "sample/sample-report.html",
+    "results.json": ROOT / "sample/sample-results.json",
+    "executive-summary.pdf": ROOT / "sample/executive-summary.pdf",
     "false-positive-rates.png": ROOT / "docs/figures/false-positive-rates.png",
 }
 CHART = "false-positive-rates.png"
