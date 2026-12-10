@@ -1,6 +1,6 @@
 # Analyst runbook
 
-Follow the [README setup](../README.md#analyze-a-test) to install the command and get the example files. Run these commands from the repository root.
+Follow the README to [install the command](../README.md#install) and [get the example files](../README.md#analyze-a-test). Run these commands from the repository root.
 
 ## Plan a conversion test
 
@@ -54,7 +54,7 @@ non-events. The analysis holds the fixed-horizon decision if the number of
 outcomes differs from `planned_total`, including when a later export adds units.
 
 ```sh
-uv run --locked abtest-workbench analyze \
+abtest-workbench analyze \
   --input private/experiment.csv --config private/analysis-plan.json \
   --assignments private/assignments.csv --output private/checkout-report
 ```
@@ -64,7 +64,9 @@ unit in the independent test. The audit screens ledger counts for SRM and
 reconciles missing outcomes, unexpected IDs and arm mismatches. Incomplete or
 inconsistent exports produce an audit-only decision. An export with a single
 arm retains its counts and allocation audit. Without a ledger, the allocation
-screen covers only the outcome export.
+screen covers only the outcome export and the decision summary marks the full
+assignment cohort as unverified. Supply the frozen ledger with `--assignments`
+to check that the outcome export covers the intended units.
 
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
@@ -116,7 +118,7 @@ Open paired-report/index.html to review the result and assignment checks.
 To monitor your own experiment, use its plan, outcome export and roster.
 
 ```sh
-uv run --locked abtest-workbench analyze \
+abtest-workbench analyze \
   --input private/paired-outcomes.csv --config private/paired-plan.json \
   --pair-roster private/paired-roster.csv --output private/paired-report
 ```
@@ -192,11 +194,11 @@ Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or 
 
 ## Reproduce the sample
 
-![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](figures/sample-report-preview.png)
-
 On the [HTML sample's GitHub file page](../sample/sample-report.html), choose **Download raw file** and open the downloaded HTML in a browser. You can also open the [PDF summary](../sample/executive-summary.pdf).
 
-Run the demo to rebuild the report under `output/demo/`. The first run downloads and verifies the 4 MB CSV from the [2008 MineThatData challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html). The publisher provides the file for public analysis and gives no explicit redistribution license. See the [data notes](../data/README.md).
+Run the installed command to rebuild the report under `output/demo/`. The
+[methodology](methodology.md#monitoring-benchmark) describes the historical replay
+and simulation.
 
 ```sh
 abtest-workbench demo
@@ -207,16 +209,15 @@ Retrospective evidence: +7.66 pp observed lift
 Open output/demo/index.html to review the result and assignment checks.
 ```
 
-Have Python 3.9 or newer and [uv](https://docs.astral.sh/uv/) available. From the
-repository root, run:
+To rebuild with the repository's locked dependencies, use Python 3.9 or newer
+and [uv](https://docs.astral.sh/uv/). Run from the repository root.
 
 ```sh
-uv run --locked abtest-workbench demo
+uv run --locked abtest-workbench demo --output output/demo-locked
 ```
 
-The command resolves locked dependencies, downloads the original Hillstrom CSV
-into `.cache/` if needed, verifies its SHA-256 digest, and builds the report
-under `output/demo/`. Open `index.html` in a browser, send
+Both commands download the original Hillstrom CSV into `.cache/` if needed and
+verify its SHA-256 digest. Open `index.html` in a browser, send
 `executive-summary.pdf` for a short readout, or inspect `results.json` for
 unrounded results. An output directory per experiment keeps report versions
 easy to trace.

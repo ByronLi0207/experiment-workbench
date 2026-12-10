@@ -2,8 +2,6 @@
 
 For growth analysts who can export one row per user. Work out how many users an A/B test needs, then check how much the conversion rate or average changed.
 
-![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](docs/figures/sample-report-preview.png)
-
 ## Install
 
 ```sh
@@ -36,6 +34,10 @@ Treatment's conversion rate was 15.42 percentage points higher than control's in
 Open `report/index.html` for the confidence interval, p-value and assignment checks.
 The report also includes `executive-summary.pdf` and `results.json`.
 
+![Top of a report: the observed lift, its 95% interval and p-value, the allocation check, the adjusted estimate and the segment table.](docs/figures/sample-report-preview.png)
+
+Preview from the historical email experiment. See the [HTML sample](sample/sample-report.html) or the [PDF summary](sample/executive-summary.pdf).
+
 ## More commands
 
 Use new paths when a command saves a plan, a report or a differences file.
@@ -43,14 +45,11 @@ Use new paths when a command saves a plan, a report or a differences file.
 | Task | Command | Runbook |
 | --- | --- | --- |
 | Size a conversion test and save the plan | `abtest-workbench plan --baseline 0.10 --lift 0.02 --experiment "Checkout layout" --metric "Purchase conversion" --config-output experiment-plan.json` | [Plan a conversion test](docs/runbook.md#plan-a-conversion-test) |
-| Change the planning defaults and see the numbers | `abtest-workbench plan --baseline 0.10 --lift 0.02 --power 0.90 --alpha 0.01 --treatment-share 0.40 --details` | [Plan a conversion test](docs/runbook.md#plan-a-conversion-test) |
 | Check completed pairs as they arrive | `abtest-workbench analyze --input examples/paired.csv --config examples/paired.json --pair-roster examples/paired-roster.csv --output paired-report` | [Check completed pairs](docs/runbook.md#check-completed-pairs) |
-| Keep the results for each pair in a private report | `abtest-workbench analyze --input examples/paired.csv --config examples/paired.json --pair-roster examples/paired-roster.csv --include-pair-trace --output private/paired-trace` | [Keep a private pair trace](docs/runbook.md#keep-a-private-pair-trace) |
-| Size a test for an average | `abtest-workbench plan --sd 100 --mde 10` | [Plan and analyze an average](docs/runbook.md#plan-and-analyze-an-average) |
 | Estimate the change in an average | `abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue` | [Plan and analyze an average](docs/runbook.md#plan-and-analyze-an-average) |
 | Export differences between assignments and outcomes | `abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv --metric-column net_revenue --assignments examples/reconciliation-assignments.csv --reconciliation-output reconciliation.csv` | [Export assignment differences](docs/runbook.md#export-assignment-differences) |
-| Rebuild the historical report | `abtest-workbench demo` | [Reproduce the sample](docs/runbook.md#reproduce-the-sample) |
-| Rebuild the report with a cached download | `uv run --locked abtest-workbench demo --offline --output output/demo-rerun` | [Reproduce the sample](docs/runbook.md#reproduce-the-sample) |
+
+See the [runbook](docs/runbook.md) for more planning options, private pair traces and [how to rebuild the historical sample](docs/runbook.md#reproduce-the-sample).
 
 ## Input format
 

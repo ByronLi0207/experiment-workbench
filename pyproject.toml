@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "experiment-workbench"
 version = "0.2.0"
-description = "Reproducible binary A/B experiment analysis and decision reports."
+description = "Plan A/B tests and check changes in conversion or average revenue from CSV exports."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { file = "LICENSE" }

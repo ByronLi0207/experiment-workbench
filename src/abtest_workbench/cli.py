@@ -235,12 +235,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 include_pair_trace=args.include_pair_trace,
             )
 
-        from .report import write_reports
+        from .report import decision_heading, write_reports
 
         write_reports(result, args.output)
         effect = result["primary"]["effect"]
         lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
-        print(f"{result['decision']['status']}: {lift}")
+        print(f"{decision_heading(result)}: {lift}")
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         if reconciliation_written:
             print(f"Reconciliation differences saved to {args.reconciliation_output}.")

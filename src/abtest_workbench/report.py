@@ -13,6 +13,8 @@ from typing import Optional
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.pdfmetrics import getRegisteredFontNames, registerFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 INK = "#142735"
@@ -38,6 +40,19 @@ def _prob(value: Optional[float]) -> str:
     if value is None:
         return "Unavailable"
     return "<0.001" if value < 0.001 else f"{value:.3f}"
+
+
+def _score_prob(value: float, alpha: float) -> str:
+    if value < 0.001 and alpha >= 0.001:
+        return "<0.001"
+    # Keep the displayed p-value on the correct side of the threshold.
+    formats = (".3f", ".7g") if value >= 0.001 else (".7g",)
+    for spec in formats:
+        text = format(value, spec)
+        rounded = float(text)
+        if rounded == value or not min(value, rounded) <= alpha <= max(value, rounded):
+            return text
+    return str(value)
 
 
 def _interval(row: dict) -> str:
@@ -115,6 +130,26 @@ def _interaction_rows(result: dict) -> list[list[str]]:
     return rows
 
 
+def decision_heading(result: dict) -> str:
+    status = result["decision"]["status"]
+    if result["assignment_audit"]["scope"] == "outcome_export":
+        return f"Full assignment cohort unverified. {status}"
+    return status
+
+
+def _decision_detail(result: dict) -> str:
+    detail = result["decision"]["detail"]
+    primary = result["primary"]
+    if primary["p_value"] is None:
+        return detail
+    includes_zero = primary["ci_lower"] <= 0 <= primary["ci_upper"]
+    crossed = primary["p_value"] <= result["alpha"]
+    if crossed == includes_zero:
+        relation = "includes" if includes_zero else "excludes"
+        return f"{detail} The Newcombe interval {relation} zero."
+    return detail
+
+
 def _evidence_cards(result: dict) -> list[tuple[str, str]]:
     primary = result["primary"]
     lift = _delta(primary["effect"], signed=True)
@@ -133,10 +168,11 @@ def _evidence_cards(result: dict) -> list[tuple[str, str]]:
     if primary["p_value"] is None:
         label = "Observed lift (descriptive)" if primary["effect"] is not None else "Effect estimate"
         return [(label, lift), ("Fixed-sample inference", "Withheld")]
+    alpha = result["alpha"]
     return [
         ("Observed treatment lift", lift),
-        (f"{100 * (1 - result['alpha']):g}% fixed-sample interval", _interval(primary)),
-        ("Fixed-sample p-value", _prob(primary["p_value"])),
+        (f"{100 * (1 - alpha):g}% Newcombe interval", _interval(primary)),
+        (f"Two-sided score p-value (alpha = {alpha})", _score_prob(primary["p_value"], alpha)),
     ]
 
 
@@ -408,7 +444,7 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 <body><main>
 <header><div class="meta"><p>Experiment Workbench</p><p>{header_label}</p></div>
 <h1>{escape(result["experiment"])}</h1><p>{escape(result["metric"])}</p></header>
-<section class="section decision {escape(decision["tone"])}"><h2>{escape(decision["status"])}</h2><p>{escape(decision["detail"])}</p>
+<section class="section decision {escape(decision["tone"])}"><h2>{escape(decision_heading(result))}</h2><p>{escape(_decision_detail(result))}</p>
 <div class="stats">{cards}</div>{_html_table(_observed_rows(result))}{disclosure_html}</section>
 <div class="grid"><section class="section"><h2>Allocation check</h2><p>{escape(_allocation_note(result))}</p>{allocation_details}</section>
 <section class="section"><h2>Did adjustment increase precision?</h2><p>{escape(_cuped_note(result))}</p></section></div>
@@ -441,7 +477,15 @@ def write_pdf(result: dict, path: Path) -> None:
     }
 
     def paragraph(value: str, style: str = "body") -> Paragraph:
-        return Paragraph(escape(value), styles[style])
+        paragraph_style = styles[style]
+        if any("\u4e00" <= char <= "\u9fff" for char in value):
+            font = "STSong-Light"
+            if font not in getRegisteredFontNames():
+                registerFont(UnicodeCIDFont(font))
+            paragraph_style = ParagraphStyle(
+                f"{style}-cjk", parent=paragraph_style, fontName=font, wordWrap="CJK",
+            )
+        return Paragraph(escape(value), paragraph_style)
 
     def table(rows: list[list[str]], proportions: tuple[float, ...]) -> Table:
         contents = [[paragraph(value, "cell") for value in row] for row in rows]
@@ -466,8 +510,7 @@ def write_pdf(result: dict, path: Path) -> None:
         canvas.drawRightString(letter[0] - 47, 20, f"{document.page:02d}")
 
     story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
-    decision = result["decision"]
-    story.extend([paragraph(decision["status"], "section"), paragraph(decision["detail"])])
+    story.extend([paragraph(decision_heading(result), "section"), paragraph(_decision_detail(result))])
     cards = _evidence_cards(result)
     card = Table([[paragraph(value, "card") for _, value in cards],
                   [paragraph(label, "card_label") for label, _ in cards]], colWidths=[width / len(cards)] * len(cards))

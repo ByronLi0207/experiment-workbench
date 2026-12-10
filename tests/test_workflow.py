@@ -107,6 +107,53 @@ def test_independent_decision_and_public_bundle(tmp_path):
     assert "Sample-size planning" in "\n".join(page.extract_text() for page in pages)
 
 
+@pytest.fixture
+def checkout_export(tmp_path):
+    rows = [
+        (f"{prefix}{index:03}", arm, int(index <= events))
+        for prefix, arm, events in (("c", "control", 22), ("t", "treatment", 36))
+        for index in range(1, 241)
+    ]
+    data = export(tmp_path, rows)
+    config = config_for(tmp_path, planned_total=480, absolute_lift=.045)
+    assignments = tmp_path / "assignments.csv"
+    assignments.write_text("unit_id,arm\n" + "".join(f"{uid},{arm}\n" for uid, arm, _ in rows))
+    return data, config, assignments
+
+
+def test_outcome_only_decision_headline_flags_unverified_cohort(tmp_path, capsys, checkout_export):
+    data, config, assignments = checkout_export
+    warning = "Full assignment cohort unverified."
+    code, output = run(tmp_path, data, config)
+    assert code == 0
+    assert results_at(output)["srm"]["p_value"] == 1
+    assert capsys.readouterr().out.startswith(f"{warning} Evidence of a higher rate: +5.83 pp")
+    html = (output / "index.html").read_text()
+    pdf = PdfReader(output / "executive-summary.pdf").pages[0].extract_text()
+    assert f"<h2>{warning} Evidence of a higher rate</h2>" in html
+    assert f"{warning} Evidence of a higher rate" in " ".join(pdf.split())
+
+    code, _ = run(tmp_path, data, config, name="verified", extra=("--assignments", str(assignments)))
+    assert code == 0
+    assert capsys.readouterr().out.startswith("Evidence of a higher rate: +5.83 pp")
+
+
+def test_borderline_score_p_and_newcombe_interval_explain_decision(tmp_path, checkout_export):
+    data, config, assignments = checkout_export
+    code, output = run(tmp_path, data, config, extra=("--assignments", str(assignments)))
+    assert code == 0
+    primary = results_at(output)["primary"]
+    assert primary["p_value"] < .05 and primary["ci_lower"] < 0 < primary["ci_upper"]
+    html = (output / "index.html").read_text().split("<h2>Allocation check</h2>")[0]
+    pdf = PdfReader(output / "executive-summary.pdf").pages[0].extract_text().split("Allocation check")[0]
+    for summary in (html, " ".join(pdf.split())):
+        assert "0.04993127" in summary
+        assert "Two-sided score p-value (alpha = 0.05)" in summary
+        assert "95% Newcombe interval" in summary
+        assert "-0.03 pp to 11.74 pp" in summary
+        assert "The Newcombe interval includes zero." in summary
+
+
 def test_chartless_cli_analysis_does_not_load_matplotlib(tmp_path):
     data = export(tmp_path, [("c1", "control", 0), ("t1", "treatment", 0)])
     config = config_for(tmp_path)
@@ -239,7 +286,8 @@ def test_horizon_hold_has_no_nominal_inference_in_any_format(tmp_path):
     html = (output / "index.html").read_text()
     first_page = PdfReader(output / "executive-summary.pdf").pages[0].extract_text()
     for rendered in (html, first_page):
-        assert "Fixed-sample p-value" not in rendered
+        assert "score p-value" not in rendered
+        assert "Newcombe interval" not in rendered
         assert "Observed lift (descriptive)" in rendered
 
 
