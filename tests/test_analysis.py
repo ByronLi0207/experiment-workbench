@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 from abtest_workbench import analysis
 from abtest_workbench.analysis import (
     AssignmentRows, ExperimentRows, PairedRosterRows, ReportConfig, analyze, load_assignment_csv,
-    load_paired_roster_csv,
+    load_experiment_csv, load_paired_roster_csv,
 )
 
 
@@ -87,6 +88,63 @@ def test_assignment_ledger_rejects_duplicate_ids(tmp_path):
     path.write_text("unit_id,arm\nsame,control\nsame,treatment\n", encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate unit_id"):
         load_assignment_csv(path)
+
+
+def test_binary_csv_accepts_spreadsheet_export(tmp_path):
+    path = tmp_path / "outcomes.csv"
+    csv_bytes = (
+        '\ufeff\r\n Unit_ID , ARM , Outcome , Covariate , Segment , Export_Job \r\n'
+        'SHOP-001, Control ,0,"1,250.50",Mobile,morning\r\n'
+        '\r\n'
+        'shop-001, TREATMENT ,1,"-2,440.00",Desktop,morning\r\n'
+    ).encode("utf-8")
+    path.write_bytes(csv_bytes)
+
+    rows, digest = load_experiment_csv(path)
+    assert rows.unit_id.tolist() == ["SHOP-001", "shop-001"]
+    assert rows.treatment.tolist() == [0, 1]
+    assert rows.outcome.tolist() == [0, 1]
+    assert rows.covariate.tolist() == [1250.50, -2440.0]
+    assert rows.segment.tolist() == ["Mobile", "Desktop"]
+    assert digest == hashlib.sha256(csv_bytes).hexdigest()
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_assignment_and_roster_accept_normalized_headers(tmp_path, paired):
+    path = tmp_path / "assignments.csv"
+    order_header, order_value = (", Pair_Order ", ",1") if paired else ("", "")
+    path.write_bytes(
+        (f"\ufeff Unit_ID , ARM {order_header}, Export_Job\r\n"
+         f"SHOP-001, CONTROL {order_value},morning\r\n"
+         f"shop-001, treatment {order_value},morning\r\n").encode("utf-8")
+    )
+    loader = load_paired_roster_csv if paired else load_assignment_csv
+    assigned, _ = loader(path)
+    assert assigned.unit_id.tolist() == ["SHOP-001", "shop-001"]
+    assert assigned.treatment.tolist() == [0, 1]
+    if paired:
+        assert assigned.pair_order.tolist() == [1, 1]
+
+
+@pytest.mark.parametrize(
+    ("csv_text", "message"),
+    [
+        ("unit_id,arm,outcome, ARM \n", r"line 1, column arm.*duplicate"),
+        ("unit_id,arm,purchase\n", r"line 1, column outcome.*missing"),
+        ("unit_id,arm,outcome\n\nu,control,\n", r"line 3, column outcome.*0 or 1"),
+        ("unit_id,arm,outcome\n\nu,control\n", r"line 3, column outcome.*missing"),
+        ("unit_id,arm,outcome,covariate\nu,control,1,\n", r"line 2, column covariate.*finite"),
+        ('unit_id,arm,outcome,covariate\nu,control,1,"1,25"\n', r"line 2, column covariate.*finite"),
+        ('unit_id,arm,outcome,covariate\nu,control,1,1,250\n', r"line 2, column 5.*quote"),
+        ('unit_id,arm,outcome,notes\n\nu,control,,"two\nlines"\n', r"line 3, column outcome"),
+        ('unit_id,arm,outcome,notes\n\nu,control,1,"unfinished\n', r"line 3.*quoted"),
+    ],
+)
+def test_binary_csv_errors_identify_file_line_and_column(tmp_path, csv_text, message):
+    path = tmp_path / "outcomes.csv"
+    path.write_text(csv_text, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"outcomes\.csv: CSV " + message):
+        load_experiment_csv(path)
 
 
 @pytest.mark.parametrize(

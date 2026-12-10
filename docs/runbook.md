@@ -73,16 +73,18 @@ frozen and how pairs were randomized and revealed.
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
 | `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
-| `arm` | Always | Literal `control` or `treatment`. |
+| `arm` | Always | `control` or `treatment`, with case and outer spaces ignored. |
 | `outcome` | Always | Literal `0` or `1`. |
 | `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
 | `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
 | `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
 
-Headers are case-sensitive. Unrecognized columns are ignored, but fields
-reserved for the other design are rejected. Missing outcome values
-within a row, duplicate IDs and incomplete pairs raise an error. A
-`pair_order` column requires the paired design. The CSV may be
+Headers ignore case and outer spaces. Unrecognized columns are ignored, but
+fields reserved for the other design are rejected. Quote covariate values
+with thousands separators, such as `"1,250.00"`. Fill every outcome and
+every covariate or segment cell when its column is present. Duplicate IDs
+and incomplete pairs raise an error. A `pair_order` column requires the
+paired design. The CSV may be
 unordered because `pair_order` provides the prespecified sequence. Do not
 renumber pairs based on when favorable outcomes appear. The two synthetic
 examples in the [README](../README.md) are ready to run without historical data.

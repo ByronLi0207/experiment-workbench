@@ -10,9 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
 
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
-from matplotlib.ticker import PercentFormatter
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
@@ -66,6 +63,10 @@ def _interval(row: dict) -> str:
 
 
 def _write_chart(benchmark: dict, path: Path) -> None:
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import PercentFormatter
+
     figure = Figure(figsize=(10.8, 3.85), dpi=170, facecolor=PAPER)
     FigureCanvasAgg(figure)
     replay_axis, power_axis = figure.subplots(1, 2)
@@ -120,6 +121,9 @@ def _style_axis(axis, title: str, xlabel: str, ylabel: str) -> None:
 
 
 def _write_trace_chart(sequence: dict, path: Path) -> None:
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
     figure = Figure(figsize=(10.8, 3.85), dpi=150, facecolor=PAPER)
     FigureCanvasAgg(figure)
     axis = figure.subplots()
@@ -358,6 +362,8 @@ def _sequence_note(result: dict) -> str:
     sequence = result["sequential"]
     if sequence is None:
         if result["design"] == "randomized_pairs":
+            if result["assignment_audit"]["status"] == "complete":
+                return "The roster is reconciled. To monitor, wait for both outcomes in the first planned pair."
             return "The stopping decision requires a reconciled predeclared pair roster."
         return "The report has no live sequential evidence. The benchmark illustrates a separately randomized monitoring design." if result["archival"] else "The independent-arm design uses its declared fixed horizon."
     if sequence["outcomes_suppressed"]:

@@ -5,8 +5,10 @@ from __future__ import annotations
 import csv
 import math
 import re
+from collections import defaultdict
+from fractions import Fraction
 from pathlib import Path
-from statistics import mean, stdev
+from statistics import stdev
 from typing import Iterator, TextIO
 
 from scipy import stats
@@ -26,7 +28,7 @@ def _csv_rows(handle: TextIO) -> Iterator[tuple[int, list[str]]]:
         try:
             row = next(reader, None)
         except csv.Error as error:
-            raise ValueError(f"CSV line {line}: {error}") from error
+            raise ValueError(f"CSV line {line}: {error}. Check delimiters and closing quotes.") from error
         if row is None:
             return
         if row and (len(row) > 1 or row[0].strip()):
@@ -34,6 +36,10 @@ def _csv_rows(handle: TextIO) -> Iterator[tuple[int, list[str]]]:
 
 
 def _metric_value(text: str, line: int, column: str) -> float:
+    if not text:
+        raise ValueError(
+            f"CSV line {line}, column {column}: missing metric value. Restore the value from the source export."
+        )
     if _NUMBER.fullmatch(text):
         value = float(text.replace(",", ""))
         if math.isfinite(value):
@@ -82,6 +88,23 @@ def _load_arms(path: Path, metric: str) -> tuple[list[float], list[float]]:
     return by_arm["control"], by_arm["treatment"]
 
 
+def _exact_mean(values: list[float]) -> Fraction:
+    # Group by denominator to keep the calculation exact without a Fraction per row.
+    numerators: dict[int, int] = defaultdict(int)
+    for value in values:
+        numerator, denominator = value.as_integer_ratio()
+        numerators[denominator] += numerator
+    total = sum(Fraction(numerator, denominator) for denominator, numerator in numerators.items())
+    return total / len(values)
+
+
+def _standard_error(values: list[float]) -> float:
+    # Power-of-two scaling keeps the variance representable on Python 3.9.
+    _, exponent = math.frexp(max(map(abs, values)))
+    scaled = (math.ldexp(value, -exponent) for value in values)
+    return math.ldexp(stdev(scaled) / math.sqrt(len(values)), exponent)
+
+
 def analyze_continuous(path: Path, metric_column: str = "outcome", alpha: float = .05) -> dict:
     """Return the absolute difference in means and two-sided Welch inference."""
     metric = metric_column.strip().casefold()
@@ -89,6 +112,9 @@ def analyze_continuous(path: Path, metric_column: str = "outcome", alpha: float 
         raise ValueError("metric column must be distinct from unit_id and arm and cannot be blank")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
+    tail = alpha / 2
+    if tail == 0:
+        raise ValueError("alpha is too small for a two-sided Welch test. Use a larger alpha.")
     control, treatment = _load_arms(path, metric)
     n_control, n_treatment = len(control), len(treatment)
     if min(n_control, n_treatment) < 2:
@@ -96,32 +122,34 @@ def analyze_continuous(path: Path, metric_column: str = "outcome", alpha: float 
             "Welch inference requires at least two rows per arm "
             f"(control: {n_control}, treatment: {n_treatment})"
         )
-    control_mean, treatment_mean = mean(control), mean(treatment)
-    effect = treatment_mean - control_mean
+    control_mean, treatment_mean = _exact_mean(control), _exact_mean(treatment)
     try:
-        control_se = stdev(control) / math.sqrt(n_control)
-        treatment_se = stdev(treatment) / math.sqrt(n_treatment)
+        effect = float(treatment_mean - control_mean)
+        control_se = _standard_error(control)
+        treatment_se = _standard_error(treatment)
     except OverflowError as error:
-        raise ValueError("metric values exceed the supported numeric range for Welch inference") from error
+        raise ValueError("metric values exceed the supported numeric range. Rescale the metric.") from error
     standard_error = math.hypot(control_se, treatment_se)
     if standard_error == 0:
         raise ValueError("Welch inference requires within-arm variation in at least one arm")
+    if not math.isfinite(standard_error):
+        raise ValueError("combined standard error exceeds the supported numeric range. Rescale the metric.")
 
     # Normalize the variance terms before squaring to avoid overflow.
     control_weight = (control_se / standard_error) ** 2
     treatment_weight = (treatment_se / standard_error) ** 2
     degrees = 1 / (control_weight**2 / (n_control - 1) + treatment_weight**2 / (n_treatment - 1))
-    margin = float(stats.t.isf(alpha / 2, degrees)) * standard_error
+    margin = float(stats.t.isf(tail, degrees)) * standard_error
     ci_lower, ci_upper = effect - margin, effect + margin
     p_value = float(2 * stats.t.sf(abs(effect / standard_error), degrees))
     if not all(math.isfinite(value) for value in (effect, ci_lower, ci_upper, p_value)):
-        raise ValueError("metric values or alpha exceed the supported numeric range for Welch inference")
+        raise ValueError("Welch inference exceeds the supported numeric range. Rescale the metric or use a larger alpha.")
     return {
         "metric_column": metric,
         "n_control": n_control,
         "n_treatment": n_treatment,
-        "control_mean": control_mean,
-        "treatment_mean": treatment_mean,
+        "control_mean": float(control_mean),
+        "treatment_mean": float(treatment_mean),
         "effect": effect,
         "ci_lower": ci_lower,
         "ci_upper": ci_upper,

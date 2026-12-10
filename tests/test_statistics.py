@@ -47,6 +47,20 @@ def test_unequal_allocation_and_negative_lift():
     )
 
 
+def test_binary_plan_can_use_smallest_positive_alpha():
+    alpha = float.fromhex("0x0.0000000000001p-1022")
+    plan = plan_sample_size(.10, .02, alpha=alpha)
+    assert plan["achieved_power"] >= .80
+    assert binary_power(.10, .02, plan["total_sample"], alpha=alpha) == pytest.approx(plan["achieved_power"])
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_extreme_allocation_reports_planning_limit_without_warning():
+    share = float.fromhex("0x0.0000000000001p-1022")
+    with pytest.raises(ValueError, match="less imbalanced allocation"):
+        plan_sample_size(.10, .02, treatment_share=share)
+
+
 def test_rounded_plan_meets_target_even_when_discrete_power_dips():
     baseline = .1303868721664012
     lift = .35566830857219783 - baseline
@@ -121,6 +135,16 @@ def test_cuped_pilot_and_welch_evaluation_match_r():
     assert result["raw_variance"] == pytest.approx(.03125)
 
 
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_cuped_large_pilot_uses_finite_covariates_without_warnings():
+    index = np.arange(16384)
+    outcome, assignment = index % 7 == 1, index % 2
+    covariate = (index % 997) / 19.0
+    result = cuped_effect(outcome, assignment, covariate, index < 8192)
+    assert result["theta"] == pytest.approx(7.959386389242252e-07)
+    assert result["adjusted"]["status"] == "ok"
+
+
 def test_sparse_cuped_holdout_is_descriptive_even_with_nonzero_variance():
     y = np.tile([0, 1], 6)
     a = np.asarray([0] * 4 + [1] * 4 + [0] * 2 + [1] * 2)
@@ -168,6 +192,20 @@ def test_segment_interactions_compare_effects_and_keep_sparse_member():
     assert sparse["p_holm"] is None
     assert sparse["status"] == "sparse_outcomes"
     assert result["effects"][0]["reject_holm"] is True
+
+
+def test_segment_analysis_is_independent_of_export_order():
+    control, arm = sample(20, 7, 20, 11)
+    other, _ = sample(20, 8, 20, 15)
+    outcome = np.r_[control, other]
+    assignment = np.tile(arm, 2)
+    labels = np.repeat(["mobile", "desktop"], len(arm))
+    order = np.arange(len(outcome)).reshape(2, -1).T.ravel()
+    grouped = segment_effects(outcome, assignment, labels, min_per_arm=10)
+    interleaved = segment_effects(outcome[order], assignment[order], labels[order], min_per_arm=10)
+    assert grouped == interleaved
+    assert [row["segment"] for row in grouped["effects"]] == ["desktop", "mobile"]
+    assert grouped["reference"] == "desktop"
 
 
 @pytest.mark.parametrize(

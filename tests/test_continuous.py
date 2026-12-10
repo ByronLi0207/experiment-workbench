@@ -63,6 +63,58 @@ def test_one_constant_arm_has_a_valid_interval(tmp_path, capsys):
     assert_welch(result, [0, 0], [-5, 25], 0.05)
 
 
+def test_welch_effect_retains_small_differences_at_large_offset(tmp_path, capsys):
+    csv_text = (
+        "unit_id,arm,outcome\n"
+        "c1,control,10000000000000000\nc2,control,10000000000000000\n"
+        "t1,treatment,10000000000000000\nt2,treatment,10000000000000002\n"
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert result["effect"] == 1
+    assert result["p_value"] == pytest.approx(.5)
+
+
+@pytest.mark.parametrize(("scale", "alpha"), [(1e200, .05), (1.6e308, .9), (1e-200, .05)])
+def test_welch_interval_stays_finite_when_the_variance_does_not(tmp_path, capsys, scale, alpha):
+    csv_text = (
+        f"unit_id,arm,outcome\nc1,control,{-scale}\nc2,control,{scale}\n"
+        "t1,treatment,0\nt2,treatment,0\n"
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--alpha", str(alpha))
+    assert code == 0
+    assert output.err == ""
+    result = json.loads(output.out)
+    reference = stats.ttest_ind([0, 0], [-1, 1], equal_var=False)
+    interval = reference.confidence_interval(confidence_level=1 - alpha)
+    assert result["ci_lower"] / scale == pytest.approx(interval.low)
+    assert result["ci_upper"] / scale == pytest.approx(interval.high)
+    assert result["p_value"] == 1
+
+
+def test_unrepresentable_combined_error_explains_how_to_rescale(tmp_path, capsys):
+    csv_text = (
+        "unit_id,arm,outcome\nc1,control,-1.6e308\nc2,control,1.6e308\n"
+        "t1,treatment,-1.6e308\nt2,treatment,1.6e308\n"
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 2
+    assert output.out == ""
+    assert "combined standard error" in output.err
+    assert "Rescale the metric" in output.err
+
+
+def test_alpha_smaller_than_a_two_sided_tail_gives_a_clear_error(tmp_path, capsys):
+    csv_text = "unit_id,arm,outcome\nc1,control,0\nc2,control,1\nt1,treatment,0\nt2,treatment,2\n"
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--alpha", "5e-324")
+    assert code == 2
+    assert output.out == ""
+    assert "alpha is too small" in output.err
+    assert "Use a larger alpha" in output.err
+
+
 def test_revenue_example_matches_r_t_test(capsys):
     example = Path(__file__).resolve().parents[1] / "examples" / "revenue-per-user.csv"
     code = main(["analyze-continuous", "--input", str(example), "--metric-column", "net_revenue"])
@@ -104,6 +156,22 @@ def test_malformed_export_reports_line_and_column(tmp_path, capsys, csv_text, li
     assert f"csv line {line}" in message
     assert "column" in message
     assert column in message
+
+
+def test_blank_metric_tells_the_reader_to_recover_the_measurement(tmp_path, capsys):
+    csv_text = "unit_id,arm,outcome\r\n\r\nc1,control,\r\n"
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 2
+    assert "CSV line 3, column outcome: missing metric value" in output.err
+    assert "source export" in output.err
+
+
+def test_malformed_quoting_identifies_record_and_remedy(tmp_path, capsys):
+    csv_text = 'unit_id,arm,outcome\nc1,control,"1,250\nc2,control,0\n'
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 2
+    assert "CSV line 2" in output.err
+    assert "closing quotes" in output.err
 
 
 @pytest.mark.parametrize(

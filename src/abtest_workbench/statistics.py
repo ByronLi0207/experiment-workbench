@@ -2,9 +2,10 @@
 
 import math
 import operator
+from collections import defaultdict
 
 import numpy as np
-from scipy import stats
+from scipy import special, stats
 
 
 class InsufficientCupedSample(ValueError):
@@ -67,15 +68,21 @@ def _arm_sizes(total, treatment_share, *, minimum=1):
     return total - n_treatment, n_treatment
 
 
+def _normal_critical(alpha):
+    # Work in log probability when halving alpha would lose precision.
+    return float(-special.ndtri_exp(math.log(alpha) - math.log(2)))
+
+
 def _power_at_sizes(control, treatment, n_control, n_treatment, z_critical):
-    control_var = control * (1 - control)
-    treatment_var = treatment * (1 - treatment)
+    control_sd = math.sqrt(control * (1 - control))
+    treatment_sd = math.sqrt(treatment * (1 - treatment))
+    root_control, root_treatment = math.sqrt(n_control), math.sqrt(n_treatment)
     lift = abs(treatment - control)
     # Equivalent to weighted pooled rate times its complement times (1/nc + 1/nt).
-    null_se = math.sqrt(
-        control_var / n_treatment + treatment_var / n_control + lift**2 / (n_control + n_treatment)
+    null_se = math.hypot(
+        control_sd / root_treatment, treatment_sd / root_control, lift / math.sqrt(n_control + n_treatment)
     )
-    alt_se = math.sqrt(control_var / n_control + treatment_var / n_treatment)
+    alt_se = math.hypot(control_sd / root_control, treatment_sd / root_treatment)
     cutoff = z_critical * null_se
     return float(stats.norm.cdf((lift - cutoff) / alt_se) + stats.norm.cdf((-lift - cutoff) / alt_se))
 
@@ -93,7 +100,7 @@ def binary_power(baseline_rate, absolute_lift, total_sample, alpha=.05, treatmen
     )
     total = _integer(total_sample, "total_sample", 2)
     n_control, n_treatment = _arm_sizes(total, share)
-    return _power_at_sizes(control, treatment, n_control, n_treatment, stats.norm.isf(alpha / 2))
+    return _power_at_sizes(control, treatment, n_control, n_treatment, _normal_critical(alpha))
 
 
 def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, treatment_share=.5):
@@ -109,7 +116,8 @@ def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, 
     target_power = _probability(target_power, "target_power")
     if target_power <= alpha:
         raise ValueError("target_power must be greater than alpha")
-    z_critical = stats.norm.isf(alpha / 2)
+    z_critical = _normal_critical(alpha)
+    range_error = "required sample exceeds the supported planning range. Increase the absolute lift or use a less imbalanced allocation."
 
     def continuous_power(total):
         return _power_at_sizes(control, treatment, total * (1 - share), total * share, z_critical)
@@ -118,7 +126,7 @@ def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, 
     lower, upper = 2, 2
     while continuous_power(upper) < target_power:
         if upper >= limit:
-            raise ValueError("required sample exceeds the supported planning range")
+            raise ValueError(range_error)
         lower, upper = upper + 1, upper * 2
     while lower < upper:
         middle = (lower + upper) // 2
@@ -132,7 +140,7 @@ def plan_sample_size(baseline_rate, absolute_lift, target_power=.80, alpha=.05, 
     achieved_power = _power_at_sizes(control, treatment, n_control, n_treatment, z_critical)
     while achieved_power < target_power:
         if total >= limit:
-            raise ValueError("required sample exceeds the supported planning range")
+            raise ValueError(range_error)
         total = min(limit, total + step)
         step *= 2
         n_control, n_treatment = _arm_sizes(total, share)
@@ -308,7 +316,7 @@ def fixed_effect(outcome, assignment, alpha=.05):
         raise ValueError("outcome must include both treatment and control arms")
     pc, pt = result["control_rate"], result["treatment_rate"]
     effect = pt - pc
-    z = stats.norm.isf(alpha / 2)
+    z = _normal_critical(alpha)
     lc, uc = _wilson(pc, nc, z)
     lt, ut = _wilson(pt, nt, z)
     return {
@@ -360,8 +368,9 @@ def cuped_effect(outcome, assignment, covariate, pilot_mask, alpha=.05):
         centered_x.append(x - x.mean())
         centered_y.append(y - y.mean())
     xc, yc = np.concatenate(centered_x), np.concatenate(centered_y)
-    cross = float(xc @ xc)
-    scaled_theta = float(xc @ yc) / cross if cross else 0.0
+    # Elementwise reductions avoid spurious BLAS warnings on macOS.
+    cross = float(np.sum(xc * xc))
+    scaled_theta = float(np.sum(xc * yc)) / cross if cross else 0.0
     theta = scaled_theta / scale
     center = float(scaled_covariate[pilot].mean())
     with np.errstate(over="ignore", invalid="ignore"):
@@ -457,16 +466,19 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
     segments = np.asarray(segments, dtype=object)
     if segments.shape != outcome.shape:
         raise ValueError("outcome and segments must be the same length")
-    if not all(isinstance(segment, str) and segment.strip() for segment in segments):
-        raise ValueError("segments must contain nonempty string labels")
+    group_indices = defaultdict(list)
+    for index, name in enumerate(segments):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("segments must contain nonempty string labels")
+        group_indices[name].append(index)
     alpha = _probability(alpha, "alpha")
     min_per_arm = _integer(min_per_arm, "min_per_arm", 1)
-    groups = sorted(set(segments))
+    groups = sorted(group_indices)
     reference = groups[0] if reference is None else reference
     rows = {}
     for name in groups:
-        mask = segments == name
-        y, a = outcome[mask], assignment[mask]
+        indices = group_indices[name]
+        y, a = outcome[indices], assignment[indices]
         result = _count_summary(y[a == 0], y[a == 1])
         minimum = min(result["n_control"], result["n_treatment"])
         if minimum:
@@ -481,7 +493,7 @@ def segment_effects(outcome, assignment, segments, alpha=.05, min_per_arm=30, re
 
     base = rows.get(reference)
     contrasts = []
-    z = stats.norm.isf(alpha / 2)
+    z = _normal_critical(alpha)
     contrast_groups = rows.items() if base is not None else ()
     for name, group in contrast_groups:
         if name == reference:

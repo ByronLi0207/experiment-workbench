@@ -3,6 +3,8 @@
 import csv
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -64,6 +66,29 @@ def test_independent_decision_and_public_bundle(tmp_path):
     assert "Sample-size planning" in pdf.pages[1].extract_text()
 
 
+def test_chartless_cli_analysis_does_not_load_matplotlib(tmp_path):
+    data = export(tmp_path, [("c1", "control", 0), ("t1", "treatment", 0)])
+    config = config_for(tmp_path)
+    script = (
+        "import sys\n"
+        "from abtest_workbench.cli import main\n"
+        "code = main(sys.argv[1:])\n"
+        "assert 'matplotlib' not in sys.modules\n"
+        "raise SystemExit(code)\n"
+    )
+    output = tmp_path / "report"
+    completed = subprocess.run(
+        [
+            sys.executable, "-c", script, "analyze", "--input", str(data),
+            "--config", str(config), "--output", str(output),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert (output / "executive-summary.pdf").is_file()
+
+
 def test_missing_horizon_and_srm_gate(tmp_path):
     rows = [(f"c{index}", "control", index % 2) for index in range(300)]
     rows += [(f"t{index}", "treatment", index % 2) for index in range(50)]
@@ -114,6 +139,45 @@ def test_paired_analysis_uses_ordinal_order_and_sharp_null(tmp_path):
 
     code, _ = run(tmp_path, export(tmp_path, rows[1:], columns), config, name="invalid", extra=extra)
     assert code == 2
+
+
+def test_paired_report_before_first_completed_pair_shows_validated_roster(tmp_path):
+    roster = tmp_path / "roster.csv"
+    roster.write_text("unit_id,arm,pair_order\nc1,control,1\nt1,treatment,1\n")
+    data = export(tmp_path, [], ("unit_id", "arm", "outcome", "pair_order"))
+    config = config_for(tmp_path, design="randomized_pairs")
+    code, output = run(tmp_path, data, config, extra=("--pair-roster", str(roster)))
+    assert code == 0
+    assert results_at(output)["assignment_audit"]["pending_pairs"] == 1
+    html = (output / "index.html").read_text()
+    pages = PdfReader(output / "executive-summary.pdf").pages
+    pdf = " ".join(word for page in pages for word in page.extract_text().split())
+    for report in (html, pdf):
+        assert "wait for both outcomes in the first planned pair" in report
+        assert "requires a reconciled predeclared pair roster" not in report
+
+
+@pytest.mark.parametrize(
+    "additional_rows,line,diagnosis",
+    [
+        ("c2,control,0,2\r\n", 5, "pair_order 2 has no treatment outcome"),
+        (
+            "c3,control,1,3\r\nt3,treatment,1,3\r\n",
+            5,
+            "missing control outcome for pair_order 2 before pair_order 3",
+        ),
+        ("c2,control,0,2\r\nt2,treatment,0,2\r\nc3,control,1,2\r\n", 7, "duplicate control outcome for pair_order 2"),
+    ],
+)
+def test_paired_outcome_order_errors_point_to_physical_csv_lines(tmp_path, capsys, additional_rows, line, diagnosis):
+    data = tmp_path / "data.csv"
+    prefix = "unit_id,arm,outcome,pair_order\r\nc1,control,0,1\r\nt1,treatment,0,1\r\n\r\n"
+    data.write_bytes((prefix + additional_rows).encode("utf-8"))
+    config = config_for(tmp_path, design="randomized_pairs")
+    code, output = run(tmp_path, data, config)
+    assert code == 2
+    assert f"CSV line {line}, column 'pair_order': {diagnosis}" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_duplicate_units_rejected_before_writing_reports(tmp_path, capsys):
