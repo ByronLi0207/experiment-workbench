@@ -217,6 +217,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"{decision['status']}. {decision['detail']}")
             else:
                 print(f"Estimated average difference in {result['metric_column']}: {result['effect']:+.4g} (treatment minus control).")
+                print(f"Mean was {result['control_mean']:.4g} in control and {result['treatment_mean']:.4g} in treatment.")
                 confidence = 100 * (1 - result["alpha"])
                 print(f"{confidence:g}% confidence interval: {result['ci_lower']:.4g} to {result['ci_upper']:.4g}.")
                 print(f"Analyzed {result['n_control']:,} control and {result['n_treatment']:,} treatment rows. Use --details for JSON.")

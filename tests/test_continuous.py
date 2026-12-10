@@ -324,6 +324,18 @@ def test_alpha_smaller_than_a_two_sided_tail_gives_a_clear_error(tmp_path, capsy
     assert "Use a larger alpha" in output.err
 
 
+def test_continuous_summary_shows_the_mean_for_each_arm(tmp_path, capsys):
+    path = tmp_path / "donations.csv"
+    path.write_text(
+        "unit_id,arm,donation_usd\nc1,control,0\nc2,control,1.50\n"
+        "t1,treatment,0.25\nt2,treatment,3.25\n",
+        encoding="utf-8",
+    )
+
+    assert main(["analyze-continuous", "--input", str(path), "--metric-column", "donation_usd"]) == 0
+    assert "Mean was 0.75 in control and 1.75 in treatment." in capsys.readouterr().out.splitlines()
+
+
 def test_revenue_example_matches_r_t_test(capsys):
     example = Path(__file__).resolve().parents[1] / "examples" / "revenue-per-user.csv"
     arguments = ["analyze-continuous", "--input", str(example), "--metric-column", "net_revenue"]

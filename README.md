@@ -51,6 +51,8 @@ Use new paths when a command saves a plan, a report or a differences file.
 
 See the [runbook](docs/runbook.md) for more planning options, private pair traces and [how to rebuild the historical sample](docs/runbook.md#reproduce-the-sample).
 
+See a real direct-mail A/B test in the [fundraising case](docs/case-fundraising.md).
+
 ## Input format
 
 - Use one CSV row per randomized unit with a unique `unit_id` and an `arm` of `control` or `treatment`.

@@ -166,11 +166,12 @@ abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metr
 Plan for 3,142 units (1,571 control, 1,571 treatment).
 Use --details for JSON.
 Estimated average difference in net_revenue: +50 (treatment minus control).
+Mean was 250 in control and 300 in treatment.
 95% confidence interval: -337.6 to 437.6.
 Analyzed 8 control and 10 treatment rows. Use --details for JSON.
 ```
 
-The effect is treatment minus control in the original units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
+The arm means and the treatment-minus-control difference use the original metric units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
 
 By default, commas group thousands and a point marks decimals, as in the quoted CSV values `"1,250"` and `"1,250.5"`. Use `--number-format decimal-comma` for exports with values like `"1.250,00"`.
 
