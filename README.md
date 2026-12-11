@@ -66,6 +66,10 @@ Use two arms and one primary metric. See the [methodology](docs/methodology.md) 
 
 Run `sh scripts/ci.sh fast` from the repository root with [uv](https://docs.astral.sh/uv/) installed.
 
+The fast check runs the core tests and both examples from an installed wheel. It skips the historical dataset. Run `sh scripts/ci.sh demo` separately to build the historical report and check the cached data against published counts. The first dependency install requires access to the package registry.
+
+If benchmark rates differ, compare the input checksum, plan, numerical package versions, random seed and number of runs. See the [benchmark methodology](docs/methodology.md#monitoring-benchmark) for the source and numerical references.
+
 ## Data and license
 
 Run the demo to rebuild the report under `output/demo/`. The first run downloads and verifies the 4 MB CSV from the [2008 MineThatData challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html). The publisher provides the file for public analysis and gives no explicit redistribution license. See the [data notes](data/README.md).

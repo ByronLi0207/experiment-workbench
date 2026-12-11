@@ -27,7 +27,7 @@ Plan for 7,682 units (3,841 control, 3,841 treatment).
 Use experiment-plan.json with analyze --config.
 ```
 
-`--config-output` saves a new file for `analyze --config` with the planned total and its assumptions. Use it for a binary test with a positive target lift. The defaults are 80% power, a 5% two-sided level and a 50/50 split. `--power`, `--alpha` and `--treatment-share` change them. Use `--details` for the numerical planning summary as JSON.
+`--config-output` saves a new file for `analyze --config` with the planned total and its assumptions. Use it for a binary test with a positive target lift. The defaults are 80% power, a 5% two-sided significance level and a 50/50 split. Power is the chance of detecting a change of the size you plan for. `--power`, `--alpha` and `--treatment-share` change those defaults. Use `--details` for the numerical planning summary as JSON.
 If the config file already exists, the command exits with code 2.
 If expected counts are sparse, the terminal summary warns that the normal approximation is unreliable.
 
@@ -38,7 +38,9 @@ abtest-workbench plan --baseline 0.10 --lift 0.02 \
   --power 0.90 --alpha 0.01 --treatment-share 0.40 --details
 ```
 
-For a conversion lift from 30% to 37.5%, `abtest-workbench plan --baseline 0.30 --lift 0.075` gives 1,246 total units. If revenue has a historical standard deviation of 58 CAD per assigned user and you expect no change, a loss floor of −1 CAD per assigned user leaves a gap of 1 CAD. Use `abtest-workbench plan --sd 58 --mde 1` for a two-sided planning estimate of 105,618 total units. Each command targets 80% power for one metric. The chance of clearing both thresholds also depends on how the estimates are related. At 10,000 eligible assignments a week, the larger estimate means about 11 weeks of enrollment plus follow-up.
+To plan for a conversion increase from 30% to 37.5%, run `abtest-workbench plan --baseline 0.30 --lift 0.075`. It estimates 1,246 users in total.
+
+The revenue loss floor is the lowest change in revenue you will accept per assigned user. Suppose past revenue had a standard deviation of 58 CAD per assigned user and you expect no change. A floor of −1 CAD is 1 CAD below that expectation. Run `abtest-workbench plan --sd 58 --mde 1` for a two-sided estimate of 105,618 users in total. At 10,000 eligible assignments a week, the larger estimate means about 11 weeks of enrollment plus follow-up. Each command targets 80% power for one metric. The chance of meeting both criteria depends on how the two estimates are related.
 
 ## Analyze a new experiment
 
@@ -46,15 +48,21 @@ Start with the [example report command](../README.md#analyze-a-test) and the fil
 
 Choose a new directory for `--output` on each run. The HTML report comes with `executive-summary.pdf` and `results.json`.
 
-1. Before launch, record the baseline rate, detectable absolute lift, arm
-   allocation, alpha, outcome maturity window, decision rule and a fixed horizon
-   or a paired stopping rule. Choose any precision covariate, pilot fraction,
-   segment field and segment reference before inspecting treatment outcomes.
-2. Keep real-data inputs and outputs in the Git-ignored `private/` directory.
-   For an independent test, export the full randomized-unit assignment ledger
-   before filtering on exposure or outcomes. Separately, export one outcome row
-   per eligible unit with a mature outcome window. Encode events as `1` and
-   true non-events as `0`.
+1. Before launch, record the current rate, the smallest change you want to
+   detect in percentage points, the split between control and treatment and the
+   significance level (`alpha`). Decide how long to wait for each unit's outcome
+   and how you will make the decision. Set a sample size for a test you will
+   analyze at the end, or a stopping rule for a test you will check as pairs
+   finish. Make any adjustment and segment choices before looking at treatment
+   outcomes. For an adjustment, choose a measure taken before assignment and a
+   pilot share. The pilot share is the fraction of units used to set the
+   adjustment. For segment comparisons, choose the field that defines the
+   segments and the segment you will compare the others with.
+2. Keep real data and reports in `private/`. Git ignores this directory. For an
+   independent test, export the full assignment list before filtering on
+   exposure or outcomes. In a separate file, export one outcome row per eligible
+   unit that has completed follow-up. Record an event as `1` and a confirmed
+   non-event as `0`.
 3. [Save an independent plan](#plan-a-conversion-test) with `plan --config-output`, or edit
    [the independent plan](../examples/experiment.json).
    For paired monitoring, start with [the paired plan](../examples/paired.json).
@@ -74,14 +82,18 @@ abtest-workbench analyze \
   --assignments private/assignments.csv --output private/checkout-report
 ```
 
-The optional `--assignments` CSV contains `unit_id,arm` for every randomized
-unit in the independent test. The audit screens ledger counts for SRM and
-reconciles missing outcomes, unexpected IDs and arm mismatches. Incomplete or
-inconsistent exports produce an audit-only decision. An export with a single
-arm retains its counts and allocation audit. Without a ledger, the allocation
-screen covers only the outcome export and the decision summary marks the full
-assignment cohort as unverified. Supply the frozen ledger with `--assignments`
-to check that the outcome export covers the intended units.
+For an independent test, `--assignments` takes the original list of all assigned
+units. Give each unit's ID (`unit_id`) and group (`arm`) in the CSV. The report
+calls this list the assignment ledger.
+
+The report checks the group counts against the planned split. It flags a sample
+ratio mismatch (SRM) when a gap that large would be unusual by chance. It also
+looks for assigned IDs with missing outcomes, IDs that appear only in the
+outcome file and IDs with different groups in the two files. If a check flags a
+problem, the report holds the decision and asks you to check the data. Even if
+the outcome file has only one group, the report still shows group counts and
+the split check. Without the assignment list, the split check uses the outcome
+file and the report marks the full list as unverified.
 
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
@@ -90,7 +102,7 @@ to check that the outcome export covers the intended units.
 | `outcome` | Always | Literal `0` or `1`. |
 | `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
 | `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
-| `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
+| `pair_order` | `randomized_pairs` design | Pair number set before looking at outcomes. Each pair has one row per arm, and completed pairs start at 1 with no gaps. |
 
 CSV headers and arm values ignore case and outer spaces. Use a decimal point
 and quote values with thousands separators, such as `"1,250.00"`.
@@ -216,7 +228,10 @@ Open output/weekly-conversion-report/index.html to review the result and assignm
 
 ### Combine the results
 
-Repeat `--report` with the original experiment key, snapshot date and saved `results.json`. Use independent experiment reports with schema version 2 or 3. Each experiment and snapshot combination can appear once.
+Add one `--report` per experiment snapshot. Give the original experiment ID,
+the snapshot date and the path to its saved `results.json`. Use reports from
+independent tests. In `results.json`, check that `design` is `independent` and
+`schema_version` is `2` or `3`. Include each experiment and date combination once.
 
 ```sh
 abtest-workbench weekly-report \
@@ -264,12 +279,13 @@ abtest-workbench analyze \
   --pair-roster private/paired-roster.csv --output private/paired-report
 ```
 
-The paired roster contains `unit_id,arm,pair_order`, with both units of every
-predeclared pair and no outcome. The outcome export must match the roster
-prefix by unit, arm and order. Later roster pairs may be pending. A missing
-roster or a mismatch yields an audit hold. The software checks the match and
-records the roster digest. The experiment owner records when the roster was
-frozen and how pairs were randomized and revealed.
+The pair roster lists both units in every planned pair with `unit_id`, `arm`
+and `pair_order`. Keep outcomes in a separate file. Include both outcomes for
+each pair, starting with the first pair and stopping before the first unfinished
+pair. Match the IDs, groups and pair numbers in the roster. If the roster is
+missing or the files disagree, the report holds the decision. The tool records a
+fingerprint of the supplied roster in `results.json`. Record when you fixed the
+roster, how you randomized each pair and how you revealed the outcomes.
 
 Follow the [paired design assumptions](methodology.md#design-and-estimand) and
 fix the follow-up rule. The paired report shows the raw difference descriptively
@@ -336,7 +352,7 @@ The ledger needs `unit_id,arm`. Use `--treatment-share` for a planned split othe
 
 The private CSV has `unit_id,issue,assigned_arm,observed_arm`, one row per affected ID. Multiple issues or arms use `|` as a separator. Always choose a new file path. When the assignments match, the command reports that no CSV was written. With `analyze-continuous --details`, this notice goes to standard error.
 
-Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or `--pair-roster`. The paired check covers the observed prefix and includes order differences. Duplicate IDs still return code 2 after writing the differences.
+Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or `--pair-roster`. The paired check covers the completed pairs from the start of the roster and flags differences in pair numbers. Duplicate IDs still return code 2 after writing the differences.
 
 ## Reproduce the sample
 
@@ -375,19 +391,26 @@ differs from the documented version.
 
 ## Review and hand off
 
-- Start with the decision and allocation. For flagged SRM, audit assignment,
-  eligibility, missingness, and logging. Compare assignments at exposure and
-  analysis before trusting effects. The report withholds fixed-sample inference
-  on decision holds and labels a calculable lift as descriptive.
-- Interpret risk differences in percentage points. Compare the full-cohort
-  estimate for the primary decision. Compare raw and adjusted precision on
-  the same held-out CUPED cohort. Sparse held-out cohorts have no nominal CUPED
-  tests or intervals.
-- Treat segment results as exploratory. Discuss subgroup interaction contrasts
-  when lift varies by segment. Review the Holm-adjusted p-values and pointwise
-  intervals together. Share the
-  suppressed report only after checking labels and complementary disclosures
-  against your organization's data policy.
+- Start with the decision and the split between groups. If the split check flags
+  a problem, check how the system assigned units, who was eligible, which
+  outcomes are missing and what the system logged. Compare the assignments
+  recorded at exposure with the assignments in your analysis before using the
+  results. When a data check puts the analysis on hold, the report leaves out
+  tests and confidence intervals. Any lift it can show describes the exported
+  outcomes.
+- Read rate differences in percentage points. Use the estimate from all units
+  for the main decision. CUPED uses a measure taken before assignment to try to
+  improve precision. Compare the precision of the adjusted and unadjusted
+  estimates on the same units outside the pilot. The report leaves out CUPED
+  tests and intervals if either group outside the pilot has too few events or
+  non-events.
+- Treat segment results as exploratory. To discuss whether lift varies, compare
+  each segment's lift with the lift in your chosen reference segment. Review
+  each p-value adjusted for multiple comparisons alongside the interval for that
+  estimate. The shareable report hides segments with too few events or
+  non-events in either group. Before sharing, check that the labels follow your
+  data policy and that readers cannot work out a hidden segment's results from
+  the visible rows and totals.
 - Use the outcome and interval within the agreed decision criteria. Cost,
   guardrail metrics and rollout approval come from the experiment owner.
 - Archive the analysis plan, input snapshot or digest, software version,
@@ -395,13 +418,5 @@ differs from the documented version.
 
 ## Maintenance and troubleshooting
 
-`sh scripts/ci.sh fast` runs the core tests and the installed-wheel examples
-without fetching the historical dataset. `sh scripts/ci.sh demo` builds the
-historical report and checks the cached data against published counts. It runs
-separately from the core checks. An initial dependency install requires access
-to the package registry.
-
-Retry a transient source failure using the same command. To investigate
-different rates, compare the input hash, configuration, numerical package
-versions, seed and number of benchmark replications. Source and numerical
-reference details are in [the methodology](methodology.md).
+If the demo download fails temporarily, run the same command again. If your
+results differ from the sample, compare the input file, plan and software version.

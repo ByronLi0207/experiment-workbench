@@ -211,11 +211,10 @@ separate retrospective analysis.
 [Rosenbaum and Silber (2009), section 2.2](https://pmc.ncbi.nlm.nih.gov/articles/PMC3416023/)
 
 The alternative simulations use independent Bernoulli outcomes at the
-configured baseline and shifted treatment rate. The CLI `demo` sets 10% control
-and 12% treatment for its primary alternative and defaults to 4,000 replications
-per scenario. The Python `run_benchmark` defaults are 5% control, 7% treatment and
-2,000 replications per scenario. Both defaults use 20 scheduled looks through
-2,000 pairs. The sensitivity grid evaluates lifts of 1, 2 and 4 percentage points
+configured baseline and shifted treatment rate. By default, `demo` uses a 10%
+control rate and a 12% treatment rate in its main lift simulation. It runs each
+scenario 4,000 times and checks results at 20 scheduled points through 2,000
+pairs. The sensitivity grid evaluates lifts of 1, 2 and 4 percentage points
 with the same control risk, horizon and look schedule. A lift that places the
 treatment risk outside the open unit interval is omitted from the grid. When
 the primary lift matches a grid point, that point uses the primary simulation.
