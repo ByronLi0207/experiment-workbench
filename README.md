@@ -10,6 +10,12 @@ pip install git+https://github.com/ByronLi0207/experiment-workbench
 
 Use Python 3.9 or newer with Git and pip.
 
+If you have [uv](https://docs.astral.sh/uv/), you can run the command without a separate install. uv picks a suitable Python.
+
+```sh
+uvx --from git+https://github.com/ByronLi0207/experiment-workbench abtest-workbench --help
+```
+
 ## Analyze a test
 
 Clone the repository and run the example from its root.
