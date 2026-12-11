@@ -1,9 +1,37 @@
+import os
+import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 
 import pytest
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The README install block uses a POSIX shell")
+def test_readme_pip_install_works_without_pip_on_path(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    install, = (
+        block
+        for block in re.findall(r"^```sh\n(.*?)^```$", readme, re.MULTILINE | re.DOTALL)
+        if "pip install git+" in block
+    )
+    setup, _, _ = install.partition("pip install git+")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(Path(sys.executable).resolve())
+    # Check the documented setup without downloading packages in the regression test.
+    result = subprocess.run(
+        ["/bin/sh", "-ec", setup + "pip --version"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": str(bin_dir)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_source_distribution_excludes_ci_artifacts(tmp_path):

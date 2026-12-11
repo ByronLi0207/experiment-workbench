@@ -4,7 +4,11 @@ For growth analysts who can export one row per user. Work out how many users an 
 
 ## Install
 
+On macOS or Linux, create and activate a virtual environment so the install uses its copy of pip.
+
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install git+https://github.com/ByronLi0207/experiment-workbench
 ```
 
