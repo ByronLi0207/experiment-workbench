@@ -1,0 +1,32 @@
+{
+  "experiment_id": "ca-address-autofill",
+  "market": "CA",
+  "window_start": "2026-11-16",
+  "window_end": "2026-11-22",
+  "snapshot_date": "2026-11-30",
+  "follow_up_days": 7,
+  "net_sales_column": "net_sales_cad_7d",
+  "assignments": {
+    "unit_id": "customer_id",
+    "experiment_id": "experiment_key",
+    "variant": "variant",
+    "assigned_at": "assigned_at_pt",
+    "market": "market",
+    "variants": {
+      "standard_address": "control",
+      "address_autofill": "treatment"
+    }
+  },
+  "outcomes": {
+    "unit_id": "customer_id",
+    "variant": "checkout_variant",
+    "snapshot_date": "metric_snapshot_date_pt",
+    "orders": "orders_paid_7d",
+    "gross_sales": "gross_paid_cad_7d",
+    "refunds": "refunds_cad_7d",
+    "variants": {
+      "manual": "control",
+      "suggested": "treatment"
+    }
+  }
+}

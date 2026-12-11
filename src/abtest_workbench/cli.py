@@ -78,6 +78,20 @@ def _parser() -> argparse.ArgumentParser:
             "--reconciliation-output", type=Path, metavar="FILE", help="write unit-level differences to a new private CSV",
         )
 
+    weekly = commands.add_parser("weekly-report", help="combine saved experiment results into one weekly table")
+    weekly.add_argument(
+        "--report", action="append", nargs=3, metavar=("EXPERIMENT_ID", "SNAPSHOT_DATE", "RESULTS_JSON"),
+        required=True, help="experiment key, local snapshot date and results.json path (repeat for each report)",
+    )
+    weekly.add_argument("--format", choices=("csv", "markdown"), default="csv", help="output format (default csv)")
+    weekly.add_argument("--output", type=Path, required=True, help="new weekly report file")
+
+    exports = commands.add_parser("prepare-exports", help="prepare a mature cohort from saved warehouse CSVs")
+    exports.add_argument("--assignments", type=Path, required=True, help="raw warehouse assignment CSV")
+    exports.add_argument("--outcomes", type=Path, required=True, help="raw warehouse outcome CSV")
+    exports.add_argument("--template", type=Path, required=True, help="JSON field mappings, frozen dates and follow-up")
+    exports.add_argument("--output", type=Path, required=True, help="new directory for ledger.csv and metrics.csv")
+
     plan = commands.add_parser("plan", help="calculate fixed-horizon power and required sample size")
     plan.add_argument("--baseline", type=float, help="binary baseline probability, used with --lift")
     plan.add_argument("--lift", type=float, help="absolute lift as a probability, e.g. 0.02")
@@ -198,6 +212,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.command == "plan":
             _plan(args)
+            return 0
+
+        if args.command == "weekly-report":
+            from .weekly import write_weekly_report
+
+            decisions, metrics = write_weekly_report(args.report, args.output, args.format)
+            reports = sum(decisions.values())
+            print(f"Weekly report ready: {metrics} {'metric' if metrics == 1 else 'metrics'} from "
+                  f"{reports} {'report' if reports == 1 else 'reports'}.")
+            decision_counts = ", ".join(f"{decision} ({count})" for decision, count in decisions.items())
+            print(f"Decisions reported: {decision_counts}.")
+            print(f"Weekly report saved to {args.output}.")
+            return 0
+
+        if args.command == "prepare-exports":
+            from .warehouse import prepare_exports
+
+            summary = prepare_exports(args.assignments, args.outcomes, args.template, args.output)
+            print(f"Included {summary.included:,} mature assignments and matched {summary.matched_outcomes:,} outcome IDs.")
+            print(f"Found {summary.immature:,} not yet mature and {summary.outside_window:,} outside the frozen window.")
+            missing = summary.included - summary.matched_outcomes
+            if missing or summary.unexpected_outcomes or summary.arm_mismatches:
+                print(f"Check assignments before using effects. {missing:,} missing outcomes, "
+                      f"{summary.unexpected_outcomes:,} unexpected IDs and {summary.arm_mismatches:,} arm mismatches.")
+            print(f"Exports saved to {args.output / 'ledger.csv'} and {args.output / 'metrics.csv'}.")
             return 0
 
         if args.command == "analyze-continuous":

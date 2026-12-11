@@ -170,6 +170,77 @@ All 96 shoppers matched, with 48 per arm. The plan uses a 50/50 split and 95% in
 
 To append the two rows to a weekly workbook, open `canada-checkout-report/metric-results.csv`. Use `Experiment` and `Batch note` to identify the snapshot and `Overall decision` to read the rollout decision. The report uses the currency code from the plan and keeps the amounts in the exported currency.
 
+## Build a weekly report
+
+Combine ordinary conversion results and experiments with revenue guardrails in one weekly table. Start with the synthetic warehouse exports below. The example uses invented shoppers and activity.
+
+### Prepare warehouse exports
+
+The [assignment CSV](../examples/warehouse-assigned.csv) has 2,040 shoppers. The [outcome CSV](../examples/warehouse-7d.csv) has 1,800 rows with paid orders, gross sales and refunds over seven days. The amounts are in CAD. The [saved template](../examples/warehouse-template.json) maps the columns and each export's variant labels. It selects the `ca-address-autofill` experiment in the `CA` market.
+
+```sh
+abtest-workbench prepare-exports --assignments examples/warehouse-assigned.csv \
+  --outcomes examples/warehouse-7d.csv --template examples/warehouse-template.json \
+  --output output/warehouse-normalized
+```
+
+```text
+Included 1,800 mature assignments and matched 1,800 outcome IDs.
+Found 240 not yet mature and 240 outside the frozen window.
+Exports saved to output/warehouse-normalized/ledger.csv and output/warehouse-normalized/metrics.csv.
+```
+
+The template freezes November 16–22, 2026, inclusive, with a November 30 snapshot and seven calendar days of follow-up. Export both files in the same business timezone (PT here). The command uses the local date as written and accepts ISO dates, ISO timestamps and U.S. dates such as `11/30/2026`. CSV headers and variant labels ignore case and outer spaces. Save the files as UTF-8, use a decimal point and quote values with commas such as `"1,250.00"`.
+
+The command counts immature and out-of-window assignments within the selected experiment and market. Those counts can overlap. In this example the same 240 shoppers joined November 25–27, after the window and too recently for the snapshot. `ledger.csv` contains every mature assignment within the window. `metrics.csv` keeps the customer key as `unit_id`, maps a positive paid-order count to `outcome=1` and subtracts refunds from gross sales. Supply explicit zeros for shoppers with no orders or revenue.
+
+Each export needs one row per unit within its scope and snapshot. If the outcome export contains several experiments or markets, add `experiment_id` or `market` to its field map and name the corresponding source headers. Otherwise, export outcomes already scoped to the experiment and market. The command keeps missing mature assignments in the ledger and passes unexpected IDs and arm mismatches through for [assignment reconciliation](#export-assignment-differences). Keep these files with your private data.
+
+Run analysis with the [saved plan](../examples/warehouse-plan.json). The plan specifies 1,800 assignments, a 50/50 split, 95% confidence and a loss floor of −1 CAD per assigned user. Also run the ordinary conversion example to add its result to the weekly table.
+
+```sh
+abtest-workbench analyze --input output/warehouse-normalized/metrics.csv \
+  --config examples/warehouse-plan.json --assignments output/warehouse-normalized/ledger.csv \
+  --output output/weekly-address-report
+abtest-workbench analyze --input examples/experiment.csv \
+  --config examples/experiment.json --assignments examples/experiment-assignments.csv \
+  --output output/weekly-conversion-report
+```
+
+```text
+Rollout criteria met. The primary interval lower bound is above zero and the revenue guardrail passed.
+Open output/weekly-address-report/index.html to review the result and assignment checks.
+Evidence of a higher rate: +15.42 pp observed lift
+Open output/weekly-conversion-report/index.html to review the result and assignment checks.
+```
+
+### Combine the results
+
+Repeat `--report` with the original experiment key, snapshot date and saved `results.json`. Use independent experiment reports with schema version 2 or 3. Each experiment and snapshot combination can appear once.
+
+```sh
+abtest-workbench weekly-report \
+  --report ca-address-autofill 2026-11-30 output/weekly-address-report/results.json \
+  --report checkout-layout 2026-11-30 output/weekly-conversion-report/results.json \
+  --output output/weekly-report.csv
+```
+
+```text
+Weekly report ready: 3 metrics from 2 reports.
+Decisions reported: Rollout criteria met (1), Evidence of a higher rate (1).
+Weekly report saved to output/weekly-report.csv.
+```
+
+The CSV uses UTF-8 with a BOM and has one row per metric. The headers stay the same across weeks, including when a report omits `batch_note`. Rates are in percent. Rate changes, bounds and floors are in percentage points. Revenue uses the plan's currency per assigned user. `Unavailable` marks a value missing from the source report. `Not used` marks the lower-bound rule for a plain conversion report. In a workbook query, replace those labels with null before converting their columns to numbers. Import `Experiment ID` as text to retain leading zeros.
+
+For a compact handoff, choose `--format markdown --output output/weekly-report.md` in the same command. Each run writes one format. The example's Markdown table reads as follows. Rates use percent and rate changes use percentage points. Revenue uses CAD per assigned user. All intervals use 95% confidence.
+
+| Experiment ID | Snapshot date | Metric | Control (units) | Treatment (units) | Change (interval) | Checks | Overall decision |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| ca-address-autofill | 2026-11-30 | 7-day purchase conversion | 30.56 (900) | 39.67 (900) | +9.11 (4.70 to 13.47) | Pass (lower bound &gt; 0.00). IDs and arms matched | Rollout criteria met |
+| ca-address-autofill | 2026-11-30 | Revenue guardrail | 24.38 (900) | 30.53 (900) | +6.15 (2.24 to 10.06) | Pass (lower bound &gt; -1.00). IDs and arms matched | Rollout criteria met |
+| checkout-layout | 2026-11-30 | Seven-day purchase conversion | 16.25 (240) | 31.67 (240) | +15.42 (7.81 to 22.81) | IDs and arms matched | Evidence of a higher rate |
+
 ## Check completed pairs
 
 For paired monitoring, supply the predeclared roster and the completed pairs.
