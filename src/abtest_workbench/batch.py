@@ -129,9 +129,9 @@ def run_weekly_batch(
             private_path = reconciliation_output
             if private_relative is not None:
                 private_path = stage / private_relative
-                private_path.parent.mkdir(parents=True, exist_ok=True)
                 if private_path.exists():
                     raise _existing_reconciliation(reconciliation_output)
+            private_path.parent.mkdir(parents=True, exist_ok=True)
             columns = ("experiment_id", *_RECONCILIATION_COLUMNS)
             used_columns = [
                 index for index, name in enumerate(columns)

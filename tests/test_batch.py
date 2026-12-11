@@ -76,6 +76,15 @@ def test_repair_example_matches_source_keys_and_weekly_counts(tmp_path, capsys):
         assert key not in (output / "experiments" / "2" / "results.json").read_text(encoding="utf-8")
 
 
+def test_batch_creates_external_reconciliation_parent_directories(tmp_path):
+    output = tmp_path / "reports" / "week"
+    differences = tmp_path / "private" / "checkout" / "differences.csv"
+
+    assert main(_repair_command(REPAIR_EXAMPLE, output, differences)) == 0
+    assert (output / "weekly.md").is_file()
+    assert len(_rows(differences)) == 4
+
+
 def test_repair_keeps_same_customer_in_both_experiments_and_all_issue_types(tmp_path, capsys):
     inputs = tmp_path / "inputs"
     shutil.copytree(REPAIR_EXAMPLE, inputs)
