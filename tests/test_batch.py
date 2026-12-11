@@ -85,6 +85,41 @@ def test_batch_creates_external_reconciliation_parent_directories(tmp_path):
     assert len(_rows(differences)) == 4
 
 
+@pytest.mark.parametrize("parent", [Path("occupied"), Path("occupied") / "nested"])
+def test_batch_identifies_file_blocking_reconciliation_parent(parent, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    blocker = Path("occupied")
+    blocker.write_text("existing file", encoding="utf-8")
+    output = Path("reports") / "week"
+
+    assert main(_repair_command(REPAIR_EXAMPLE, output, parent / "differences.csv")) == 2
+
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert captured.err == (
+        f"abtest-workbench: {blocker} is a file. "
+        "Choose a --reconciliation-output file path inside a directory.\n"
+    )
+    assert blocker.read_text(encoding="utf-8") == "existing file"
+    assert not output.parent.exists()
+
+
+def test_batch_identifies_generated_file_blocking_reconciliation_parent(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    output = Path("week")
+    blocker = output / "weekly.md"
+
+    assert main(_repair_command(REPAIR_EXAMPLE, output, blocker / "differences.csv")) == 2
+
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert captured.err == (
+        f"abtest-workbench: {blocker} is a file. "
+        "Choose a --reconciliation-output file path inside a directory.\n"
+    )
+    assert not list(tmp_path.iterdir())
+
+
 def test_repair_keeps_same_customer_in_both_experiments_and_all_issue_types(tmp_path, capsys):
     inputs = tmp_path / "inputs"
     shutil.copytree(REPAIR_EXAMPLE, inputs)

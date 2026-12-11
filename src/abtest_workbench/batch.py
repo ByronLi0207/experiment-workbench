@@ -63,6 +63,15 @@ def _read_batch(path: Path) -> list[tuple[ReportConfig, _Template]]:
     return experiments
 
 
+def _check_reconciliation_parents(path: Path, *, root: Path = Path(), display_root: Path = Path()) -> None:
+    for parent in path.parents:
+        if (root / parent).is_file():
+            raise ValueError(
+                f"{display_root / parent} is a file. "
+                "Choose a --reconciliation-output file path inside a directory."
+            )
+
+
 def run_weekly_batch(
     assignments: Path, outcomes: Path, batch: Path, output: Path, *, reconciliation_output: Path | None = None,
 ) -> tuple[Counter[str], int, int | None]:
@@ -74,6 +83,7 @@ def run_weekly_batch(
     if reconciliation_output is not None:
         if reconciliation_output.exists() or reconciliation_output.is_symlink():
             raise _existing_reconciliation(reconciliation_output)
+        _check_reconciliation_parents(reconciliation_output)
         report_dir = output.resolve()
         private_file = reconciliation_output.resolve()
         if private_file == report_dir:
@@ -131,6 +141,7 @@ def run_weekly_batch(
                 private_path = stage / private_relative
                 if private_path.exists():
                     raise _existing_reconciliation(reconciliation_output)
+                _check_reconciliation_parents(private_relative, root=stage, display_root=output)
             private_path.parent.mkdir(parents=True, exist_ok=True)
             columns = ("experiment_id", *_RECONCILIATION_COLUMNS)
             used_columns = [
