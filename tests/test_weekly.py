@@ -155,6 +155,36 @@ def test_weekly_markdown_links_each_batch_to_its_report(tmp_path, ordinary_repor
     ]
 
 
+def test_weekly_markdown_uses_mature_counts_from_saved_results(tmp_path, ordinary_report):
+    result = json.loads(ordinary_report.read_text(encoding="utf-8"))
+    result["provenance"]["cohort_counts"] = {
+        "included": 1000, "matched_outcomes": 996, "immature": 80, "arm_mismatches": 1,
+    }
+    ordinary_report.write_text(json.dumps(result), encoding="utf-8")
+    output = tmp_path / "weekly.md"
+
+    assert _weekly(output, ("eta", "2026-12-11", ordinary_report), format="markdown") == 0
+    markdown = output.read_text(encoding="utf-8")
+    # The 1,000 mature assignments minus 996 with outcomes leave 4 missing.
+    # Neither immature assignments nor an arm mismatch changes that subtraction.
+    assert (
+        "- eta (2026-12-11). 996/1,000 mature assignments matched by ID, 4 missing outcomes. "
+        "[Open report](ordinary/index.html)"
+    ) in markdown
+
+
+def test_weekly_rejects_matched_counts_above_the_mature_cohort(tmp_path, capsys, ordinary_report):
+    result = json.loads(ordinary_report.read_text(encoding="utf-8"))
+    result["provenance"]["cohort_counts"] = {"included": 2, "matched_outcomes": 3}
+    ordinary_report.write_text(json.dumps(result), encoding="utf-8")
+    output = tmp_path / "weekly.md"
+
+    assert _weekly(output, ("eta", "2026-12-11", ordinary_report), format="markdown") == 2
+    error = capsys.readouterr().err
+    assert "results.json" in error and "cohort_counts.matched_outcomes cannot exceed included" in error
+    assert not output.exists()
+
+
 def test_batch_handoff_omits_empty_columns_and_lists_shared_snapshot_once(tmp_path, ordinary_report):
     csv_output, md_output = tmp_path / "week.csv", tmp_path / "week.md"
     entries = [("checkout", "2026-12-07", str(ordinary_report))]

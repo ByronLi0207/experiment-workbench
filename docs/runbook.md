@@ -209,6 +209,36 @@ For your own run, put the exports and plans in `private/` and choose a new outpu
 
 Export both files in the same business timezone. Save CSV as UTF-8, with or without a byte order mark. Headers ignore case and outer spaces. Use ISO dates, ISO timestamps, or dates such as `12/07/2026`. Quote amounts with thousands separators, such as `"1,250.00"`. The example includes six assignments per experiment past its window and too recent for seven days of follow-up.
 
+### Export a batch repair list
+
+Add `--reconciliation-output` to the same weekly batch command. This synthetic checkout example uses [236 assignments](../examples/weekly-checkout-repair/assignments.csv), [216 outcomes](../examples/weekly-checkout-repair/outcomes.csv) and a [batch file](../examples/weekly-checkout-repair/batch.json) for address autofill and delivery estimates. The window is November 28 to December 4, 2026, with a December 11 snapshot in Pacific time and seven days of follow-up. Both plans use 95% intervals and a revenue floor of −1 CAD per assigned user. Sixteen recent assignments fall outside the mature window.
+
+```sh
+abtest-workbench weekly-batch --assignments examples/weekly-checkout-repair/assignments.csv \
+  --outcomes examples/weekly-checkout-repair/outcomes.csv --batch examples/weekly-checkout-repair/batch.json \
+  --output output/weekly-checkout-repair --reconciliation-output output/checkout-differences.csv
+```
+
+```text
+Decisions reported: Rollout criteria met (1), Hold for incomplete outcomes (1).
+Weekly report ready: 4 metrics from 2 reports.
+Found 4 assignment differences.
+Reports saved to output/weekly-checkout-repair (weekly.csv and weekly.md).
+Reconciliation differences saved to output/checkout-differences.csv.
+```
+
+`weekly.md` shows `120/120 mature assignments matched by ID, 0 missing outcomes.` for address autofill and `96/100 mature assignments matched by ID, 4 missing outcomes.` for delivery estimates. An ID with the wrong arm still counts as a match by ID. The repair list includes missing mature outcomes, unexpected outcomes at the snapshot and arm mismatches.
+
+```csv
+experiment_id,unit_id,issue,assigned_arm
+ca-delivery-eta,cust_00019,missing_outcome,control
+ca-delivery-eta,cust_00042,missing_outcome,control
+ca-delivery-eta,cust_00063,missing_outcome,treatment
+ca-delivery-eta,cust_00091,missing_outcome,treatment
+```
+
+Use both keys to look up each row. These shoppers also have outcomes in the address experiment. Arm columns use the batch's `control` and `treatment` mappings. An arm column is omitted when it has no values, as with `observed_arm` here. The CSV uses UTF-8 with a byte order mark. In Excel, import the key columns as text to retain leading zeros. Choose a new file path and keep the CSV with the private exports. A clean batch writes only the usual reports.
+
 ### Prepare warehouse exports
 
 The [assignment CSV](../examples/warehouse-assigned.csv) has 2,040 shoppers. The [outcome CSV](../examples/warehouse-7d.csv) has 1,800 rows with paid orders, gross sales and refunds over seven days. The amounts are in CAD. The [saved template](../examples/warehouse-template.json) maps the columns and each export's variant labels. It selects the `ca-address-autofill` experiment in the `CA` market.

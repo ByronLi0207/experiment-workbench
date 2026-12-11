@@ -39,6 +39,7 @@ class _Report:
     decision: str
     metrics: list[dict]
     batch_note: str
+    cohort_note: str
 
 
 def _text(value: object, field: str) -> str:
@@ -72,6 +73,22 @@ def _assignment_check(result: dict) -> str:
     if not srm["applicable"]:
         return f"{label} / allocation check unavailable"
     return f"{label} / allocation mismatch" if srm["flagged"] else label
+
+
+def _cohort_note(result: dict) -> str:
+    provenance = result.get("provenance")
+    counts = provenance.get("cohort_counts") if isinstance(provenance, dict) else None
+    if counts is None:
+        return ""
+    if not isinstance(counts, dict):
+        raise ValueError("provenance.cohort_counts must be an object")
+    mature = _count(counts.get("included"), "provenance.cohort_counts.included")
+    matched = _count(counts.get("matched_outcomes"), "provenance.cohort_counts.matched_outcomes")
+    if matched > mature:
+        raise ValueError("provenance.cohort_counts.matched_outcomes cannot exceed included")
+    missing = mature - matched
+    outcome = "outcome" if missing == 1 else "outcomes"
+    return f"{matched:,}/{mature:,} mature assignments matched by ID, {missing:,} missing {outcome}."
 
 
 def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:
@@ -122,6 +139,7 @@ def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:
             experiment_id, snapshot, path, _text(result["software_version"], "software_version"), 100 * (1 - alpha),
             _count(primary["n_control"], "primary.n_control"), _count(primary["n_treatment"], "primary.n_treatment"),
             _assignment_check(result), _text(result["decision"]["status"], "decision.status"), metrics, batch_description,
+            _cohort_note(result),
         )
     except KeyError as error:
         raise ValueError(f"{path}: missing or invalid result field {error.args[0]!r}. Use the original results.json.") from error
@@ -218,14 +236,15 @@ def _markdown_report(
             version = f" (Workbench {report.version})" if len(versions) > 1 else ""
             sources.append(_markdown_text(f"{source.as_posix()}{version}"))
         notes.append(f"Sources include {', '.join(dict.fromkeys(sources))}.")
-    if batch or any(report.batch_note for report in reports):
+    if batch or any(report.batch_note or report.cohort_note for report in reports):
         notes.append("")
         for report in reports:
             date_label = f" ({report.snapshot})" if not shared_snapshot else ""
             version = f" (Workbench {_markdown_text(report.version)})" if batch and len(versions) > 1 else ""
-            batch_note = f". {_markdown_text(report.batch_note)}" if report.batch_note else ""
+            description = " ".join(note for note in (report.cohort_note, report.batch_note) if note)
+            detail = f". {_markdown_text(description)}" if description else ""
             notes.append(
-                f"- {_markdown_text(report.experiment_id)}{date_label}{version}{batch_note} {_report_link(report, output)}"
+                f"- {_markdown_text(report.experiment_id)}{date_label}{version}{detail} {_report_link(report, output)}"
             )
     date_header = " Snapshot date |" if not shared_snapshot else ""
     date_divider = " --- |" if not shared_snapshot else ""

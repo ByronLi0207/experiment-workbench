@@ -91,6 +91,9 @@ def _parser() -> argparse.ArgumentParser:
     batch.add_argument("--outcomes", type=Path, required=True, help="raw warehouse outcome CSV")
     batch.add_argument("--batch", type=Path, required=True, help="JSON snapshot date, experiment mappings and plan paths")
     batch.add_argument("--output", type=Path, required=True, help="new directory for experiment reports and weekly tables")
+    batch.add_argument(
+        "--reconciliation-output", type=Path, metavar="FILE", help="write experiment and unit differences to a new private CSV",
+    )
 
     exports = commands.add_parser("prepare-exports", help="prepare a mature cohort from saved warehouse CSVs")
     exports.add_argument("--assignments", type=Path, required=True, help="raw warehouse assignment CSV")
@@ -237,13 +240,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.command == "weekly-batch":
             from .batch import run_weekly_batch
 
-            decisions, metrics = run_weekly_batch(args.assignments, args.outcomes, args.batch, args.output)
+            decisions, metrics, differences = run_weekly_batch(
+                args.assignments, args.outcomes, args.batch, args.output,
+                reconciliation_output=args.reconciliation_output,
+            )
             decision_counts = ", ".join(f"{decision} ({count})" for decision, count in decisions.items())
             print(f"Decisions reported: {decision_counts}.")
             reports = sum(decisions.values())
             print(f"Weekly report ready: {metrics} {'metric' if metrics == 1 else 'metrics'} from "
                   f"{reports} {'report' if reports == 1 else 'reports'}.")
+            if differences == 0:
+                print(_NO_RECONCILIATION_CSV)
+            elif differences is not None:
+                noun = "difference" if differences == 1 else "differences"
+                print(f"Found {differences:,} assignment {noun}.")
             print(f"Reports saved to {args.output} (weekly.csv and weekly.md).")
+            if differences:
+                print(f"Reconciliation differences saved to {args.reconciliation_output}.")
             return 0
 
         if args.command == "prepare-exports":

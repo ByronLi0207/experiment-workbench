@@ -13,7 +13,7 @@ import sys
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Iterator, Optional, TextIO
+from typing import Iterable, Iterator, Optional, TextIO
 
 import numpy as np
 
@@ -480,25 +480,22 @@ def _duplicate_arms(
     return arms
 
 
-def write_reconciliation(
-    path: Path, rows: ExperimentRows | AssignmentRows, assignments: AssignmentRows,
-    *, outcome_duplicates: dict[str, ValueError], assignment_duplicates: dict[str, ValueError],
-) -> bool:
-    """Write any per-unit differences to a new private file, then report any duplicate input error."""
-    existing_path = f"{path} already exists. Choose a new path for --reconciliation-output."
-    if os.path.lexists(path):
-        raise ValueError(existing_path)
+_RECONCILIATION_COLUMNS = ("unit_id", "issue", "assigned_arm", "observed_arm")
+
+
+def _reconciliation_rows(
+    rows: ExperimentRows | AssignmentRows, assignments: AssignmentRows,
+    *, outcome_duplicates: dict[str, ValueError] | None = None,
+    assignment_duplicates: dict[str, ValueError] | None = None,
+) -> Iterator[tuple[str, str, str, str]]:
     comparison = _compare_assignments(rows, assignments)
-    assigned_duplicates = _duplicate_arms(assignments, assignment_duplicates)
-    observed_duplicates = _duplicate_arms(rows, outcome_duplicates)
+    assigned_duplicates = _duplicate_arms(assignments, assignment_duplicates or {})
+    observed_duplicates = _duplicate_arms(rows, outcome_duplicates or {})
     duplicates = assigned_duplicates.keys() | observed_duplicates.keys()
     missing, unexpected = comparison.missing, comparison.unexpected
     arm_mismatches = comparison.arm_mismatches - duplicates
     order_mismatches = comparison.order_mismatches - duplicates
     problem_ids = missing | unexpected | arm_mismatches | order_mismatches | duplicates
-    if not problem_ids:
-        return False
-
     issue_groups = (
         ("missing_outcome", missing), ("unexpected_outcome", unexpected),
         ("arm_mismatch", arm_mismatches), ("pair_order_mismatch", order_mismatches),
@@ -508,28 +505,53 @@ def write_reconciliation(
     def arm_names(values: set[int]) -> str:
         return "|".join(("control", "treatment")[arm] for arm in sorted(values))
 
+    for unit in sorted(problem_ids):
+        assigned_arm, observed_arm = comparison.assigned.get(unit), comparison.observed.get(unit)
+        assigned = assigned_duplicates.get(unit, set() if assigned_arm is None else {assigned_arm})
+        observed = observed_duplicates.get(unit, set() if observed_arm is None else {observed_arm})
+        issues = [issue for issue, affected in issue_groups if unit in affected]
+        if unit in duplicates and assigned and observed and assigned.isdisjoint(observed):
+            issues.append("arm_mismatch")
+        yield unit, "|".join(issues), arm_names(assigned), arm_names(observed)
+
+
+def _existing_reconciliation(path: Path) -> ValueError:
+    return ValueError(f"{path} already exists. Choose a new path for --reconciliation-output.")
+
+
+def _write_reconciliation_csv(
+    path: Path, columns: Iterable[str], rows: Iterable[Iterable[str]], *, encoding: str = "utf-8",
+) -> None:
     def private_file(name: str, flags: int) -> int:
         return os.open(name, flags, 0o600)
 
     try:
-        handle = open(path, "x", encoding="utf-8", newline="", opener=private_file)
+        handle = open(path, "x", encoding=encoding, newline="", opener=private_file)
     except FileExistsError as error:
-        raise ValueError(existing_path) from error
+        raise _existing_reconciliation(path) from error
     try:
         with handle:
             writer = csv.writer(handle)
-            writer.writerow(("unit_id", "issue", "assigned_arm", "observed_arm"))
-            for unit in sorted(problem_ids):
-                assigned_arm, observed_arm = comparison.assigned.get(unit), comparison.observed.get(unit)
-                assigned = assigned_duplicates.get(unit, set() if assigned_arm is None else {assigned_arm})
-                observed = observed_duplicates.get(unit, set() if observed_arm is None else {observed_arm})
-                issues = [issue for issue, affected in issue_groups if unit in affected]
-                if unit in duplicates and assigned and observed and assigned.isdisjoint(observed):
-                    issues.append("arm_mismatch")
-                writer.writerow((unit, "|".join(issues), arm_names(assigned), arm_names(observed)))
-    except OSError:
+            writer.writerow(columns)
+            writer.writerows(rows)
+    except (OSError, csv.Error):
         path.unlink(missing_ok=True)
         raise
+
+
+def write_reconciliation(
+    path: Path, rows: ExperimentRows | AssignmentRows, assignments: AssignmentRows,
+    *, outcome_duplicates: dict[str, ValueError], assignment_duplicates: dict[str, ValueError],
+) -> bool:
+    """Write any per-unit differences to a new private file, then report any duplicate input error."""
+    if os.path.lexists(path):
+        raise _existing_reconciliation(path)
+    differences = list(_reconciliation_rows(
+        rows, assignments, outcome_duplicates=outcome_duplicates, assignment_duplicates=assignment_duplicates,
+    ))
+    if not differences:
+        return False
+    _write_reconciliation_csv(path, _RECONCILIATION_COLUMNS, differences)
     errors = outcome_duplicates or assignment_duplicates
     if errors:
         error = next(iter(errors.values()))

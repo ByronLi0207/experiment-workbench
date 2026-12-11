@@ -7,7 +7,10 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .analysis import ReportConfig, analyze, load_assignment_csv, load_experiment_csv, read_config
+from .analysis import (
+    _RECONCILIATION_COLUMNS, ReportConfig, _existing_reconciliation, _reconciliation_rows,
+    _write_reconciliation_csv, analyze, load_assignment_csv, load_experiment_csv, read_config,
+)
 from .report import write_reports
 from .warehouse import (
     _Template, _fields, _parse_template, _prepare_exports, _read_export_json, _text, parse_export_date,
@@ -60,11 +63,23 @@ def _read_batch(path: Path) -> list[tuple[ReportConfig, _Template]]:
     return experiments
 
 
-def run_weekly_batch(assignments: Path, outcomes: Path, batch: Path, output: Path) -> tuple[Counter[str], int]:
-    """Publish all reports together after every experiment and both summaries succeed."""
+def run_weekly_batch(
+    assignments: Path, outcomes: Path, batch: Path, output: Path, *, reconciliation_output: Path | None = None,
+) -> tuple[Counter[str], int, int | None]:
+    """Build the reports and optional reconciliation before publishing the handoff."""
     existing = f"{output} already exists. Choose a new directory for --output."
     if output.exists() or output.is_symlink():
         raise ValueError(existing)
+    private_relative = None
+    if reconciliation_output is not None:
+        if reconciliation_output.exists() or reconciliation_output.is_symlink():
+            raise _existing_reconciliation(reconciliation_output)
+        report_dir = output.resolve()
+        private_file = reconciliation_output.resolve()
+        if private_file == report_dir:
+            raise ValueError("--reconciliation-output needs a file path different from the --output directory.")
+        if report_dir in private_file.parents:
+            private_relative = private_file.relative_to(report_dir)
     experiments = _read_batch(batch)
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -72,6 +87,7 @@ def run_weekly_batch(assignments: Path, outcomes: Path, batch: Path, output: Pat
         stage = Path(temporary) / "reports"
         stage.mkdir()
         entries = []
+        differences: list[tuple[str, str, str, str, str]] = []
         for index, (config, template) in enumerate(experiments, start=1):
             experiment_id = template.scope["experiment_id"]
             snapshot = template.snapshot.isoformat()
@@ -84,6 +100,8 @@ def run_weekly_batch(assignments: Path, outcomes: Path, batch: Path, output: Pat
                     revenue_column=template.net_sales_column if config.revenue_guardrail is not None else None,
                 )
                 ledger, ledger_digest = load_assignment_csv(normalized / "ledger.csv")
+                if reconciliation_output is not None:
+                    differences.extend((experiment_id, *row) for row in _reconciliation_rows(rows, ledger))
                 scope = f"Assigned {template.start} to {template.end} (inclusive). {template.follow_up_days}-day follow-up."
                 provenance = {
                     "label": f"Experiment ID {experiment_id}. Snapshot {snapshot}. "
@@ -106,10 +124,32 @@ def run_weekly_batch(assignments: Path, outcomes: Path, batch: Path, output: Pat
         )
         if output.exists() or output.is_symlink():
             raise ValueError(existing)
+        published_reconciliation = None
+        if differences and reconciliation_output is not None:
+            private_path = reconciliation_output
+            if private_relative is not None:
+                private_path = stage / private_relative
+                private_path.parent.mkdir(parents=True, exist_ok=True)
+                if private_path.exists():
+                    raise _existing_reconciliation(reconciliation_output)
+            columns = ("experiment_id", *_RECONCILIATION_COLUMNS)
+            used_columns = [
+                index for index, name in enumerate(columns)
+                if name not in {"assigned_arm", "observed_arm"} or any(row[index] for row in differences)
+            ]
+            _write_reconciliation_csv(
+                private_path, (columns[index] for index in used_columns),
+                ((row[index] for index in used_columns) for row in differences), encoding="utf-8-sig",
+            )
+            if private_relative is None:
+                published_reconciliation = private_path
         try:
             stage.rename(output)
         except OSError as error:
+            if published_reconciliation is not None:
+                published_reconciliation.unlink(missing_ok=True)
             if output.exists() or output.is_symlink():
                 raise ValueError(existing) from error
             raise
-    return totals
+    decisions, metrics = totals
+    return decisions, metrics, len(differences) if reconciliation_output is not None else None

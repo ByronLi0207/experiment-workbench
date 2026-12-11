@@ -56,7 +56,7 @@ After installing with pip, run these commands from the clone root.
 | [Run a real fundraising case](docs/case-fundraising.md#prepare-the-export) | Download the public CSV (10 MB), keep three columns with `awk`, then run `analyze-continuous` (steps in the case page) |
 
 The [usage guide](docs/runbook.md) has full commands and example output.
-For handoff, [export assignment differences](docs/runbook.md#export-assignment-differences) with the original unit IDs, [build a weekly report](docs/runbook.md#build-a-weekly-report), or [run several experiments from one snapshot](docs/runbook.md#run-several-experiments-from-one-snapshot).
+For handoff, [export assignment differences](docs/runbook.md#export-assignment-differences) with the original unit IDs, [build a weekly report](docs/runbook.md#build-a-weekly-report), [run several experiments from one snapshot](docs/runbook.md#run-several-experiments-from-one-snapshot), or [export a batch repair list](docs/runbook.md#export-a-batch-repair-list).
 
 ## Input format
 

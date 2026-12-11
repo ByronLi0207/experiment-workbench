@@ -1,0 +1,238 @@
+﻿CUSTOMER_ID, experiment_key ,storefront,assigned_at_pt,experiment_bucket
+cust_00001,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00002,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00003,ca-address-autofill,CA,11/30/2026 10:30,standard
+cust_00004,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00005,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,standard
+cust_00006,ca-address-autofill,CA,12/03/2026 10:30,standard
+cust_00007,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00008,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00009,ca-address-autofill,CA,11/29/2026 10:30,standard
+cust_00010,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00011,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00012,ca-address-autofill,CA,12/02/2026 10:30,standard
+cust_00013,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,standard
+cust_00014,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00015,ca-address-autofill,CA,11/28/2026 10:30,standard
+cust_00016,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00017,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00018,ca-address-autofill,CA,12/01/2026 10:30,standard
+cust_00019,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,standard
+cust_00020,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,standard
+cust_00021,ca-address-autofill,CA,12/04/2026 10:30,standard
+cust_00022,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00023,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00024,ca-address-autofill,CA,11/30/2026 10:30,standard
+cust_00025,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00026,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,standard
+cust_00027,ca-address-autofill,CA,12/03/2026 10:30,standard
+cust_00028,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00029,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00030,ca-address-autofill,CA,11/29/2026 10:30,standard
+cust_00031,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00032,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00033,ca-address-autofill,CA,12/02/2026 10:30,standard
+cust_00034,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,standard
+cust_00035,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00036,ca-address-autofill,CA,11/28/2026 10:30,standard
+cust_00037,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00038,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00039,ca-address-autofill,CA,12/01/2026 10:30,standard
+cust_00040,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,standard
+cust_00041,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,standard
+cust_00042,ca-address-autofill,CA,12/04/2026 10:30,standard
+cust_00043,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00044,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00045,ca-address-autofill,CA,11/30/2026 10:30,standard
+cust_00046,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00047,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,standard
+cust_00048,ca-address-autofill,CA,12/03/2026 10:30,standard
+cust_00049,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00050,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,standard
+cust_00051,ca-address-autofill,CA,11/29/2026 10:30,standard
+cust_00052,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00053,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,standard
+cust_00054,ca-address-autofill,CA,12/02/2026 10:30,standard
+cust_00055,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,standard
+cust_00056,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,standard
+cust_00057,ca-address-autofill,CA,11/28/2026 10:30,standard
+cust_00058,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,standard
+cust_00059,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,standard
+cust_00060,ca-address-autofill,CA,12/01/2026 10:30,standard
+cust_00061,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00062,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00063,ca-address-autofill,CA,12/04/2026 10:30,autofill
+cust_00064,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00065,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,autofill
+cust_00066,ca-address-autofill,CA,11/30/2026 10:30,autofill
+cust_00067,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00068,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00069,ca-address-autofill,CA,12/03/2026 10:30,autofill
+cust_00070,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00071,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00072,ca-address-autofill,CA,11/29/2026 10:30,autofill
+cust_00073,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,autofill
+cust_00074,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00075,ca-address-autofill,CA,12/02/2026 10:30,autofill
+cust_00076,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00077,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00078,ca-address-autofill,CA,11/28/2026 10:30,autofill
+cust_00079,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,autofill
+cust_00080,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,autofill
+cust_00081,ca-address-autofill,CA,12/01/2026 10:30,autofill
+cust_00082,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00083,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00084,ca-address-autofill,CA,12/04/2026 10:30,autofill
+cust_00085,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00086,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,autofill
+cust_00087,ca-address-autofill,CA,11/30/2026 10:30,autofill
+cust_00088,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00089,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00090,ca-address-autofill,CA,12/03/2026 10:30,autofill
+cust_00091,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00092,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00093,ca-address-autofill,CA,11/29/2026 10:30,autofill
+cust_00094,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,autofill
+cust_00095,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00096,ca-address-autofill,CA,12/02/2026 10:30,autofill
+cust_00097,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00098,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00099,ca-address-autofill,CA,11/28/2026 10:30,autofill
+cust_00100,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,autofill
+cust_00101,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,autofill
+cust_00102,ca-address-autofill,CA,12/01/2026 10:30,autofill
+cust_00103,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00104,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00105,ca-address-autofill,CA,12/04/2026 10:30,autofill
+cust_00106,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00107,ca-address-autofill,CA,2026-11-29T10:30:00-08:00,autofill
+cust_00108,ca-address-autofill,CA,11/30/2026 10:30,autofill
+cust_00109,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00110,ca-address-autofill,CA,2026-12-02T10:30:00-08:00,autofill
+cust_00111,ca-address-autofill,CA,12/03/2026 10:30,autofill
+cust_00112,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00113,ca-address-autofill,CA,2026-11-28T10:30:00-08:00,autofill
+cust_00114,ca-address-autofill,CA,11/29/2026 10:30,autofill
+cust_00115,ca-address-autofill,CA,2026-11-30T10:30:00-08:00,autofill
+cust_00116,ca-address-autofill,CA,2026-12-01T10:30:00-08:00,autofill
+cust_00117,ca-address-autofill,CA,12/02/2026 10:30,autofill
+cust_00118,ca-address-autofill,CA,2026-12-03T10:30:00-08:00,autofill
+cust_00119,ca-address-autofill,CA,2026-12-04T10:30:00-08:00,autofill
+cust_00120,ca-address-autofill,CA,11/28/2026 10:30,autofill
+cust_00121,ca-address-autofill,CA,2026-12-05T10:30:00-08:00,autofill
+cust_00122,ca-address-autofill,CA,2026-12-06T10:30:00-08:00,autofill
+cust_00123,ca-address-autofill,CA,12/07/2026 10:30,autofill
+cust_00124,ca-address-autofill,CA,2026-12-08T10:30:00-08:00,autofill
+cust_00125,ca-address-autofill,CA,2026-12-05T10:30:00-08:00,autofill
+cust_00126,ca-address-autofill,CA,12/06/2026 10:30,autofill
+cust_00127,ca-address-autofill,CA,2026-12-07T10:30:00-08:00,autofill
+cust_00128,ca-address-autofill,CA,2026-12-08T10:30:00-08:00,autofill
+
+cust_00001,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00002,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,standard
+cust_00003,ca-delivery-eta,CA,11/30/2026 10:30,standard
+cust_00004,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,standard
+cust_00005,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,standard
+cust_00006,ca-delivery-eta,CA,12/03/2026 10:30,standard
+cust_00007,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,standard
+cust_00008,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00009,ca-delivery-eta,CA,11/29/2026 10:30,standard
+cust_00010,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,standard
+cust_00011,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,standard
+cust_00012,ca-delivery-eta,CA,12/02/2026 10:30,standard
+cust_00013,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,standard
+cust_00014,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,standard
+cust_00015,ca-delivery-eta,CA,11/28/2026 10:30,standard
+cust_00016,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,standard
+cust_00017,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,standard
+cust_00018,ca-delivery-eta,CA,12/01/2026 10:30,standard
+cust_00019,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,standard
+cust_00020,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,standard
+cust_00021,ca-delivery-eta,CA,12/04/2026 10:30,standard
+cust_00022,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00023,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,standard
+cust_00024,ca-delivery-eta,CA,11/30/2026 10:30,standard
+cust_00025,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,standard
+cust_00026,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,standard
+cust_00027,ca-delivery-eta,CA,12/03/2026 10:30,standard
+cust_00028,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,standard
+cust_00029,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00030,ca-delivery-eta,CA,11/29/2026 10:30,standard
+cust_00031,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,standard
+cust_00032,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,standard
+cust_00033,ca-delivery-eta,CA,12/02/2026 10:30,standard
+cust_00034,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,standard
+cust_00035,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,standard
+cust_00036,ca-delivery-eta,CA,11/28/2026 10:30,standard
+cust_00037,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,standard
+cust_00038,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,standard
+cust_00039,ca-delivery-eta,CA,12/01/2026 10:30,standard
+cust_00040,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,standard
+cust_00041,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,standard
+cust_00042,ca-delivery-eta,CA,12/04/2026 10:30,standard
+cust_00043,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00044,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,standard
+cust_00045,ca-delivery-eta,CA,11/30/2026 10:30,standard
+cust_00046,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,standard
+cust_00047,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,standard
+cust_00048,ca-delivery-eta,CA,12/03/2026 10:30,standard
+cust_00049,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,standard
+cust_00050,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,standard
+cust_00051,ca-delivery-eta,CA,11/29/2026 10:30,early_eta
+cust_00052,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,early_eta
+cust_00053,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,early_eta
+cust_00054,ca-delivery-eta,CA,12/02/2026 10:30,early_eta
+cust_00055,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,early_eta
+cust_00056,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,early_eta
+cust_00057,ca-delivery-eta,CA,11/28/2026 10:30,early_eta
+cust_00058,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,early_eta
+cust_00059,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,early_eta
+cust_00060,ca-delivery-eta,CA,12/01/2026 10:30,early_eta
+cust_00061,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,early_eta
+cust_00062,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,early_eta
+cust_00063,ca-delivery-eta,CA,12/04/2026 10:30,early_eta
+cust_00064,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,early_eta
+cust_00065,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,early_eta
+cust_00066,ca-delivery-eta,CA,11/30/2026 10:30,early_eta
+cust_00067,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,early_eta
+cust_00068,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,early_eta
+cust_00069,ca-delivery-eta,CA,12/03/2026 10:30,early_eta
+cust_00070,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,early_eta
+cust_00071,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,early_eta
+cust_00072,ca-delivery-eta,CA,11/29/2026 10:30,early_eta
+cust_00073,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,early_eta
+cust_00074,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,early_eta
+cust_00075,ca-delivery-eta,CA,12/02/2026 10:30,early_eta
+cust_00076,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,early_eta
+cust_00077,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,early_eta
+cust_00078,ca-delivery-eta,CA,11/28/2026 10:30,early_eta
+cust_00079,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,early_eta
+cust_00080,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,early_eta
+cust_00081,ca-delivery-eta,CA,12/01/2026 10:30,early_eta
+cust_00082,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,early_eta
+cust_00083,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,early_eta
+cust_00084,ca-delivery-eta,CA,12/04/2026 10:30,early_eta
+cust_00085,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,early_eta
+cust_00086,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,early_eta
+cust_00087,ca-delivery-eta,CA,11/30/2026 10:30,early_eta
+cust_00088,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,early_eta
+cust_00089,ca-delivery-eta,CA,2026-12-02T10:30:00-08:00,early_eta
+cust_00090,ca-delivery-eta,CA,12/03/2026 10:30,early_eta
+cust_00091,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,early_eta
+cust_00092,ca-delivery-eta,CA,2026-11-28T10:30:00-08:00,early_eta
+cust_00093,ca-delivery-eta,CA,11/29/2026 10:30,early_eta
+cust_00094,ca-delivery-eta,CA,2026-11-30T10:30:00-08:00,early_eta
+cust_00095,ca-delivery-eta,CA,2026-12-01T10:30:00-08:00,early_eta
+cust_00096,ca-delivery-eta,CA,12/02/2026 10:30,early_eta
+cust_00097,ca-delivery-eta,CA,2026-12-03T10:30:00-08:00,early_eta
+cust_00098,ca-delivery-eta,CA,2026-12-04T10:30:00-08:00,early_eta
+cust_00099,ca-delivery-eta,CA,11/28/2026 10:30,early_eta
+cust_00100,ca-delivery-eta,CA,2026-11-29T10:30:00-08:00,early_eta
+cust_00101,ca-delivery-eta,CA,2026-12-05T10:30:00-08:00,early_eta
+cust_00102,ca-delivery-eta,CA,12/06/2026 10:30,early_eta
+cust_00103,ca-delivery-eta,CA,2026-12-07T10:30:00-08:00,early_eta
+cust_00104,ca-delivery-eta,CA,2026-12-08T10:30:00-08:00,early_eta
+cust_00105,ca-delivery-eta,CA,12/05/2026 10:30,early_eta
+cust_00106,ca-delivery-eta,CA,2026-12-06T10:30:00-08:00,early_eta
+cust_00107,ca-delivery-eta,CA,2026-12-07T10:30:00-08:00,early_eta
+cust_00108,ca-delivery-eta,CA,12/08/2026 10:30,early_eta

@@ -1,0 +1,71 @@
+{
+  "snapshot_date": "2026-12-11",
+  "experiments": [
+    {
+      "experiment_id": "ca-address-autofill",
+      "market": "CA",
+      "window_start": "2026-11-28",
+      "window_end": "2026-12-04",
+      "follow_up_days": 7,
+      "plan": "address-plan.json",
+      "assignments": {
+        "unit_id": "customer_id",
+        "experiment_id": "experiment_key",
+        "market": "storefront",
+        "assigned_at": "assigned_at_pt",
+        "variant": "experiment_bucket",
+        "variants": {
+          "standard": "control",
+          "autofill": "treatment"
+        }
+      },
+      "outcomes": {
+        "unit_id": "customer_id",
+        "experiment_id": "experiment_key",
+        "market": "storefront",
+        "snapshot_date": "snapshot_date_pt",
+        "variant": "experiment_bucket",
+        "orders": "paid_orders_7d",
+        "gross_sales": "gross_sales_cad_7d",
+        "refunds": "refunds_cad_7d",
+        "variants": {
+          "standard": "control",
+          "autofill": "treatment"
+        }
+      }
+    },
+    {
+      "experiment_id": "ca-delivery-eta",
+      "market": "CA",
+      "window_start": "2026-11-28",
+      "window_end": "2026-12-04",
+      "follow_up_days": 7,
+      "plan": "delivery-plan.json",
+      "assignments": {
+        "unit_id": "customer_id",
+        "experiment_id": "experiment_key",
+        "market": "storefront",
+        "assigned_at": "assigned_at_pt",
+        "variant": "experiment_bucket",
+        "variants": {
+          "standard": "control",
+          "early_eta": "treatment"
+        }
+      },
+      "outcomes": {
+        "unit_id": "customer_id",
+        "experiment_id": "experiment_key",
+        "market": "storefront",
+        "snapshot_date": "snapshot_date_pt",
+        "variant": "experiment_bucket",
+        "orders": "paid_orders_7d",
+        "gross_sales": "gross_sales_cad_7d",
+        "refunds": "refunds_cad_7d",
+        "variants": {
+          "standard": "control",
+          "early_eta": "treatment"
+        }
+      }
+    }
+  ]
+}

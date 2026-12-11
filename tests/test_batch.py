@@ -2,7 +2,9 @@
 
 import csv
 import json
+import os
 import shutil
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -11,18 +13,137 @@ from abtest_workbench.cli import main
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "weekly-checkout"
+REPAIR_EXAMPLE = EXAMPLE.with_name("weekly-checkout-repair")
 
 
-def _command(inputs, output):
+def _command(inputs, output, *, batch="weekly.json"):
     return [
         "weekly-batch", "--assignments", str(inputs / "assignments.csv"), "--outcomes", str(inputs / "outcomes.csv"),
-        "--batch", str(inputs / "weekly.json"), "--output", str(output),
+        "--batch", str(inputs / batch), "--output", str(output),
     ]
 
 
 def _rows(path):
     with path.open(encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+def _repair_command(inputs, output, differences):
+    return [*_command(inputs, output, batch="batch.json"), "--reconciliation-output", str(differences)]
+
+
+def test_repair_example_matches_source_keys_and_weekly_counts(tmp_path, capsys):
+    output = tmp_path / "week"
+    differences = tmp_path / "checkout differences.csv"
+    assert main(_repair_command(REPAIR_EXAMPLE, output, differences)) == 0
+    captured = capsys.readouterr()
+    assert not captured.err
+    assert captured.out.splitlines() == [
+        "Decisions reported: Rollout criteria met (1), Hold for incomplete outcomes (1).",
+        "Weekly report ready: 4 metrics from 2 reports.",
+        "Found 4 assignment differences.",
+        f"Reports saved to {output} (weekly.csv and weekly.md).",
+        f"Reconciliation differences saved to {differences}.",
+    ]
+    assert differences.read_bytes().startswith(b"\xef\xbb\xbf")
+    if os.name == "posix":
+        assert differences.stat().st_mode & 0o077 == 0
+    rows = _rows(differences)
+    assert tuple(rows[0]) == ("experiment_id", "unit_id", "issue", "assigned_arm")
+
+    # Independently join the synthetic snapshot on both source keys after the frozen date cutoff.
+    assignments = {}
+    for row in _rows(REPAIR_EXAMPLE / "assignments.csv"):
+        assigned = row["assigned_at_pt"]
+        day = (datetime.strptime(assigned.split()[0], "%m/%d/%Y").date()
+               if "/" in assigned else date.fromisoformat(assigned[:10]))
+        if date(2026, 11, 28) <= day <= date(2026, 12, 4):
+            assignments[row[" experiment_key "], row["CUSTOMER_ID"]] = row["experiment_bucket"]
+    outcomes = {(row["experiment_key"], row["customer_id"]) for row in _rows(REPAIR_EXAMPLE / "outcomes.csv")}
+    missing = sorted(assignments.keys() - outcomes)
+    assert len(assignments) == 220 and len(outcomes) == 216 and len(missing) == 4
+    assert [(row["experiment_id"], row["unit_id"]) for row in rows] == missing
+    assert all(("ca-address-autofill", key) in outcomes for _, key in missing)
+    for row, key in zip(rows, missing):
+        assert row["issue"] == "missing_outcome"
+        assert row["assigned_arm"] == {"standard": "control", "early_eta": "treatment"}[assignments[key]]
+
+    weekly = (output / "weekly.md").read_text(encoding="utf-8")
+    assert "120/120 mature assignments matched by ID, 0 missing outcomes." in weekly
+    assert "96/100 mature assignments matched by ID, 4 missing outcomes." in weekly
+    for _, key in missing:
+        assert key not in weekly
+        assert key not in (output / "experiments" / "2" / "results.json").read_text(encoding="utf-8")
+
+
+def test_repair_keeps_same_customer_in_both_experiments_and_all_issue_types(tmp_path, capsys):
+    inputs = tmp_path / "inputs"
+    shutil.copytree(REPAIR_EXAMPLE, inputs)
+    outcomes = inputs / "outcomes.csv"
+    with outcomes.open(encoding="utf-8-sig", newline="") as handle:
+        header, *records = csv.reader(handle)
+    records = [row for row in records if row[:2] != ["cust_00019", "ca-address-autofill"]]
+    for row in records:
+        if row[:2] == ["cust_00001", "ca-delivery-eta"]:
+            row[4] = "early_eta"
+    records.append(["cust_00999", "ca-delivery-eta", "CA", "2026-12-11", "standard", "0", "0", "0"])
+    with outcomes.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(records)
+
+    output = tmp_path / "week"
+    differences = output / "private" / "differences.csv"
+    assert main(_repair_command(inputs, output, differences)) == 0
+    assert "Found 7 assignment differences." in capsys.readouterr().out
+    rows = _rows(differences)
+    assert tuple(rows[0]) == ("experiment_id", "unit_id", "issue", "assigned_arm", "observed_arm")
+    by_key = {(row["experiment_id"], row["unit_id"]): row for row in rows}
+    assert len(by_key) == 7
+    for experiment in ("ca-address-autofill", "ca-delivery-eta"):
+        row = by_key[experiment, "cust_00019"]
+        assert (row["issue"], row["assigned_arm"], row["observed_arm"]) == ("missing_outcome", "control", "")
+    row = by_key["ca-delivery-eta", "cust_00001"]
+    assert (row["issue"], row["assigned_arm"], row["observed_arm"]) == ("arm_mismatch", "control", "treatment")
+    row = by_key["ca-delivery-eta", "cust_00999"]
+    assert (row["issue"], row["assigned_arm"], row["observed_arm"]) == ("unexpected_outcome", "", "control")
+
+
+def test_clean_batch_does_not_write_reconciliation_file(tmp_path, capsys):
+    output = tmp_path / "week"
+    differences = tmp_path / "clean.csv"
+    command = [*_command(EXAMPLE, output), "--reconciliation-output", str(differences)]
+    assert main(command) == 0
+    assert "No assignment differences found. No reconciliation CSV was written." in capsys.readouterr().out
+    assert output.is_dir()
+    assert not differences.exists()
+
+
+def test_batch_preserves_existing_reconciliation_file(tmp_path, capsys):
+    output = tmp_path / "week"
+    differences = tmp_path / "previous.csv"
+    differences.write_text("previous run", encoding="utf-8")
+    assert main(_repair_command(REPAIR_EXAMPLE, output, differences)) == 2
+    assert "previous.csv already exists. Choose a new path for --reconciliation-output." in capsys.readouterr().err
+    assert differences.read_text(encoding="utf-8") == "previous run"
+    assert not output.exists()
+
+
+def test_batch_removes_private_file_if_report_publish_fails(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "week"
+    differences = tmp_path / "differences.csv"
+    rename = Path.rename
+
+    def fail_publish(path, target):
+        if target == output:
+            raise OSError("could not publish reports")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    assert main(_repair_command(REPAIR_EXAMPLE, output, differences)) == 2
+    assert "could not publish reports" in capsys.readouterr().err
+    assert not differences.exists()
+    assert not output.exists()
 
 
 def test_shared_exports_build_both_handoffs_and_individual_reports(tmp_path, capsys, monkeypatch):
