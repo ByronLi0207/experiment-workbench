@@ -210,6 +210,7 @@ def _check_csv_width(path: Path, line: int, row: list[str], names: list[str]) ->
 
 def _input_csv(
     path: Path, required: set[str], *, excluded: Optional[str] = None,
+    missing_header_help: str = "Rename the corresponding columns or add them to the export.",
 ) -> tuple[bytes, set[str], Iterator[tuple[int, dict[str, str]]]]:
     payload = path.read_bytes()
     source_text = payload.decode("utf-8-sig")
@@ -230,9 +231,10 @@ def _input_csv(
     missing = required - fields
     if missing:
         missing_names = ", ".join(sorted(missing))
+        found_names = ", ".join(repr(name.strip()) for name in header if name.strip()) or "none"
         raise ValueError(
             f"{path.name}: CSV line {header_line}: Missing required headers ({missing_names}). "
-            "Rename the corresponding columns or add them to the export."
+            f"{missing_header_help} Found headers: {found_names}."
         )
     if excluded is not None and excluded in fields:
         raise _csv_error(path, header_line, excluded, f"paired roster must exclude the {excluded} column")

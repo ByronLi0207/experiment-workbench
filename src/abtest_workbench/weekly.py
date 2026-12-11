@@ -88,7 +88,10 @@ def _cohort_note(result: dict) -> str:
         raise ValueError("provenance.cohort_counts.matched_outcomes cannot exceed included")
     missing = mature - matched
     outcome = "outcome" if missing == 1 else "outcomes"
-    return f"{matched:,}/{mature:,} mature assignments matched by ID, {missing:,} missing {outcome}."
+    note = f"{matched:,}/{mature:,} mature assignments matched by ID, {missing:,} missing {outcome}."
+    if missing and not matched:
+        note += " Check the snapshot date and unit IDs in the outcome export. Use YYYY-MM-DD for dates."
+    return note
 
 
 def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:

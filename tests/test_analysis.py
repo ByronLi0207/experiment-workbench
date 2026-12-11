@@ -133,7 +133,7 @@ def test_binary_csv_lists_all_missing_headers_to_rename_or_add(tmp_path):
 
     assert str(error.value) == (
         "outcomes.csv: CSV line 1: Missing required headers (arm, outcome, unit_id). "
-        "Rename the corresponding columns or add them to the export."
+        "Rename the corresponding columns or add them to the export. Found headers: 'user_id', 'variant', 'converted'."
     )
 
 

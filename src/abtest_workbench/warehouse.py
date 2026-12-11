@@ -59,7 +59,10 @@ def parse_export_date(text: str) -> date:
             return datetime.strptime(value, pattern).date()
         except ValueError:
             continue
-    raise ValueError("Enter a valid date such as 2026-11-30 or 11/30/2026.")
+    raise ValueError(
+        "Enter a valid date such as 2026-11-30. Convert day/month/year dates to YYYY-MM-DD. "
+        "Slash dates with the year last use month/day/year."
+    )
 
 
 def _fields(value: object, location: str, required: set[str], optional: set[str]) -> dict:
@@ -163,7 +166,10 @@ def _parse_template(value: object, location: str) -> _Template:
 
 def _scoped_rows(path: Path, mapping: _ColumnMap, scope: dict[str, str]) -> Iterator[tuple[int, dict[str, str]]]:
     try:
-        _, _, records = _input_csv(path, set(mapping.columns.values()))
+        _, _, records = _input_csv(
+            path, set(mapping.columns.values()),
+            missing_header_help="Update the column map to match the CSV headers, or add the missing columns to the export.",
+        )
     except UnicodeDecodeError as error:
         line = error.object.count(b"\n", 0, error.start) + 1
         column = error.start - error.object.rfind(b"\n", 0, error.start)
@@ -224,6 +230,12 @@ def _number(value: str, path: Path, line: int, column: str) -> Decimal:
 
 
 def _metric_values(row: dict[str, str], path: Path, line: int, columns: dict[str, str]) -> tuple[int, str]:
+    if not row["orders"]:
+        raise _csv_error(
+            path, line, columns["orders"],
+            "Paid order count is blank. Use 0 only after confirming there were no paid orders. "
+            "If the count is unknown, omit the outcome row and keep the assignment.",
+        )
     orders = _number(row["orders"], path, line, columns["orders"])
     if orders < 0 or orders != orders.to_integral_value():
         raise _csv_error(path, line, columns["orders"], "enter a nonnegative whole number of paid orders.")

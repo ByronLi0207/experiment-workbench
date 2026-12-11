@@ -174,6 +174,54 @@ def test_template_needs_columns_for_the_declared_scope(tmp_path):
         prepare_exports(assignments, metrics, template, tmp_path / "prepared")
 
 
+def test_missing_mapped_header_shows_export_names_and_how_to_fix_mapping(tmp_path):
+    assignments, metrics, template = inputs(tmp_path)
+    header, *rows = read_csv(assignments)
+    header[0] = "Customer-ID"
+    write_csv(assignments, [*header, ""], [(*row, "") for row in rows if row])
+    output = tmp_path / "prepared"
+
+    with pytest.raises(ValueError) as error:
+        prepare_exports(assignments, metrics, template, output)
+
+    message = str(error.value)
+    assert "warehouse-assignments.csv: CSV line 1: Missing required headers (customer_id)." in message
+    assert "Update the column map to match the CSV headers" in message
+    assert "Found headers: 'Customer-ID', 'Experiment_Key'" in message
+    assert not output.exists()
+
+
+def test_day_first_csv_date_error_tells_user_to_export_iso_dates(tmp_path):
+    assignments, metrics, template = inputs(tmp_path)
+    header, row, *_ = read_csv(assignments)
+    row[3] = "16/11/2026"
+    write_csv(assignments, header, [row])
+
+    with pytest.raises(ValueError) as error:
+        prepare_exports(assignments, metrics, template, tmp_path / "prepared")
+
+    message = str(error.value)
+    assert "warehouse-assignments.csv: CSV line 2, column assigned at pt" in message
+    assert "Convert day/month/year dates to YYYY-MM-DD" in message
+
+
+def test_blank_order_count_distinguishes_unknown_from_confirmed_zero(tmp_path):
+    assignments, metrics, template = inputs(tmp_path)
+    header, _, _, row, *_ = read_csv(metrics)
+    row[3] = ""
+    write_csv(metrics, header, [row])
+    output = tmp_path / "prepared"
+
+    with pytest.raises(ValueError) as error:
+        prepare_exports(assignments, metrics, template, output)
+
+    message = str(error.value)
+    assert "warehouse-outcomes.csv: CSV line 2, column orders paid" in message
+    assert "Use 0 only after confirming there were no paid orders" in message
+    assert "omit the outcome row and keep the assignment" in message
+    assert not output.exists()
+
+
 def test_parse_written_calendar_date():
     assert parse_export_date(" 2026-11-16T23:30:00-08:00 ") == date(2026, 11, 16)
     assert parse_export_date("2026-11-16T08:03:00Z") == date(2026, 11, 16)

@@ -128,6 +128,24 @@ def test_clean_batch_does_not_write_reconciliation_file(tmp_path, capsys):
     assert not differences.exists()
 
 
+def test_weekly_batch_with_zero_matches_explains_how_to_check_snapshot(tmp_path):
+    inputs = tmp_path / "inputs"
+    shutil.copytree(EXAMPLE, inputs)
+    outcomes = inputs / "outcomes.csv"
+    contents = outcomes.read_bytes()
+    assert b",2026-12-07," in contents
+    outcomes.write_bytes(contents.replace(b",2026-12-07,", b",07/12/2026,")
+                         .replace(b",12/07/2026,", b",07/12/2026,"))
+    output = tmp_path / "week"
+
+    assert main(_command(inputs, output)) == 0
+
+    weekly = (output / "weekly.md").read_text(encoding="utf-8")
+    assert "0/240 mature assignments matched by ID, 240 missing outcomes." in weekly
+    assert "Hold for incomplete outcomes" in weekly
+    assert "Check the snapshot date and unit IDs in the outcome export. Use YYYY-MM-DD for dates." in weekly
+
+
 def test_batch_preserves_existing_reconciliation_file(tmp_path, capsys):
     output = tmp_path / "week"
     differences = tmp_path / "previous.csv"
