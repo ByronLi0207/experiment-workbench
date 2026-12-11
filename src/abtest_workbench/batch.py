@@ -55,7 +55,7 @@ def _read_batch(path: Path) -> list[tuple[ReportConfig, _Template]]:
         template_fields = {key: value for key, value in fields.items() if key != "plan"}
         template_fields["snapshot_date"] = snapshot
         template_fields["net_sales_column"] = guardrail.metric_column if guardrail is not None else "net_sales"
-        template = _parse_template(template_fields, location)
+        template = _parse_template(template_fields, location, require_revenue=guardrail is not None)
         missing = template.scope.keys() - template.outcomes.columns.keys()
         if missing:
             raise ValueError(f"{location}: outcomes: map {', '.join(sorted(missing))} to filter the shared export.")

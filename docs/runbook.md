@@ -225,9 +225,30 @@ Reports saved to output/weekly-checkout (weekly.csv and weekly.md).
 
 Open `weekly.csv` in Excel and use `weekly.md` for the meeting. The Markdown lists each assignment window and links to the full report. Keep the `experiments/` folder next to it so the links work. The wallet experiment had 120 mature shoppers per arm and gained 15.00 percentage points in paid conversion. It held because the 95% interval for the net revenue change was −27.03 to 34.68 CAD per assigned user. The delivery estimate experiment had 100 mature shoppers per arm. It gained 22.00 percentage points in conversion and cleared the revenue floor with a 95% interval of 19.10 to 52.66 CAD per assigned user. Both plans use a floor of −1.00 CAD per assigned user.
 
-For your own run, put the exports and plans in `private/` and choose a new output directory there. Set `snapshot_date` once in the batch file. Add the source experiment ID, inclusive assignment window, follow-up days, column and variant maps, and independent analysis plan path for each experiment. Plan paths are relative to the batch file. Use the source headers in each column map. Map the experiment column in both exports. If you select a market, map its column in both exports too. Map `orders`, `gross_sales` and `refunds` even for a conversion-only plan. Set confidence in the plan. For a revenue guardrail, set the currency and loss floor there too. The batch uses the plan's revenue column for gross sales less refunds. Enter zero for confirmed zero activity. For an unknown outcome, keep the assignment and omit the outcome row until it is resolved.
+For your own run, put the exports and plans in `private/` and choose a new output directory there. Set `snapshot_date` once in the batch file. Add the source experiment ID, inclusive assignment window, follow-up days, column and variant maps, and independent analysis plan path for each experiment. Plan paths are relative to the batch file. Use the source headers in each column map. Map the experiment column in both exports. If you select a market, map its column in both exports too. Map `orders` to a nonnegative event count per assigned unit. Any positive count is a conversion. A conversion-only batch entry can omit both `gross_sales` and `refunds`. Set confidence in the plan. For a revenue guardrail, map both amounts and set the currency and loss floor in the plan. The batch uses the plan's revenue column for gross sales less refunds. Enter zero for confirmed zero activity. For an unknown outcome, keep the assignment and omit the outcome row until it is resolved.
 
 Export both files in the same business timezone. Save CSV as UTF-8, with or without a byte order mark. Headers ignore case and outer spaces. Use ISO dates (`YYYY-MM-DD`) or ISO timestamps. Slash dates with the year last use U.S. order, so convert day/month/year dates such as `07/12/2026` to ISO (`2026-12-07`) before export. Quote amounts with thousands separators, such as `"1,250.00"`. The example includes six assignments per experiment past its window and too recent for seven days of follow-up.
+
+### Report weekly training completions
+
+The [synthetic training example](../examples/weekly-training.py) maps `orders` to `Course Completions 7d` with no finance columns. Each count covers the first seven days after assignment, and the plan labels the reported rate as `7-day training completion`.
+
+```sh
+python3 examples/weekly-training.py
+abtest-workbench weekly-batch --assignments private/training/assignments.csv \
+  --outcomes private/training/completions.csv --batch private/training/weekly.json \
+  --output output/training-weekly --reconciliation-output private/training/missing-enrollments.csv
+```
+
+```text
+Decisions reported: Evidence of a higher rate (1), Hold for incomplete outcomes (1).
+Weekly report ready: 2 metrics from 2 reports.
+Found 3 assignment differences.
+Reports saved to output/training-weekly (weekly.csv and weekly.md).
+Reconciliation differences saved to private/training/missing-enrollments.csv.
+```
+
+The subject-line trial went from 37.50% to 66.67%, a change of +29.17 percentage points (95% interval 9.18 to 46.10). The timing trial stays on hold with 3 of 96 mature outcomes missing. Use the private CSV to look up those enrollments.
 
 ### Export a batch repair list
 

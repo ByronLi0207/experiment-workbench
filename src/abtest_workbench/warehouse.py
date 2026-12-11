@@ -40,7 +40,7 @@ class _Template:
     end: date
     snapshot: date
     follow_up_days: int
-    net_sales_column: str
+    net_sales_column: str | None
     assignments: _ColumnMap
     outcomes: _ColumnMap
 
@@ -123,7 +123,7 @@ def _read_export_json(path: Path, kind: str) -> object:
         raise ValueError(f"{path.name}: save the JSON {kind} in UTF-8.") from error
 
 
-def _parse_template(value: object, location: str) -> _Template:
+def _parse_template(value: object, location: str, *, require_revenue: bool = True) -> _Template:
     fields = _fields(value, location, {
         "experiment_id", "window_start", "window_end", "snapshot_date", "follow_up_days",
         "net_sales_column", "assignments", "outcomes",
@@ -154,13 +154,19 @@ def _parse_template(value: object, location: str) -> _Template:
         fields["assignments"], f"{location}: assignments",
         {"unit_id", "variant", "assigned_at"} | scope.keys(), {"market"},
     )
+    sales_fields = {"gross_sales", "refunds"}
+    required_sales = sales_fields if require_revenue else set()
     outcomes = _column_map(
         fields["outcomes"], f"{location}: outcomes",
-        {"unit_id", "variant", "snapshot_date", "orders", "gross_sales", "refunds"}, {"experiment_id", "market"},
+        {"unit_id", "variant", "snapshot_date", "orders"} | required_sales,
+        {"experiment_id", "market"} | (sales_fields - required_sales),
     )
+    mapped_sales = sales_fields & outcomes.columns.keys()
+    if len(mapped_sales) == 1:
+        raise ValueError(f"{location}: outcomes: map gross_sales and refunds together, or omit both.")
     return _Template(
         scope, dates["window_start"], dates["window_end"], dates["snapshot_date"], follow_up,
-        revenue_column, assignments, outcomes,
+        revenue_column if mapped_sales else None, assignments, outcomes,
     )
 
 
@@ -224,16 +230,22 @@ def _number(value: str, path: Path, line: int, column: str) -> Decimal:
     raise _csv_error(path, line, column, 'enter a finite number with a decimal point. Quote grouped values like "1,250.00".')
 
 
-def _metric_values(row: dict[str, str], path: Path, line: int, columns: dict[str, str]) -> tuple[int, str]:
+def _metric_values(row: dict[str, str], path: Path, line: int, columns: dict[str, str]) -> tuple[int, str | None]:
+    has_sales = "gross_sales" in columns
+    event_name = "paid orders" if has_sales else "events"
     if not row["orders"]:
+        count_name = "Paid order count" if has_sales else "Event count"
         raise _csv_error(
             path, line, columns["orders"],
-            "Paid order count is blank. Use 0 only after confirming there were no paid orders. "
+            f"{count_name} is blank. Use 0 only after confirming there were no {event_name}. "
             "If the count is unknown, omit the outcome row and keep the assignment.",
         )
     orders = _number(row["orders"], path, line, columns["orders"])
     if orders < 0 or orders != orders.to_integral_value():
-        raise _csv_error(path, line, columns["orders"], "enter a nonnegative whole number of paid orders.")
+        raise _csv_error(path, line, columns["orders"], f"enter a nonnegative whole number of {event_name}.")
+    converted = int(orders > 0)
+    if not has_sales:
+        return converted, None
     gross = _number(row["gross_sales"], path, line, columns["gross_sales"])
     refunds = _number(row["refunds"], path, line, columns["refunds"])
     with localcontext() as context:
@@ -244,11 +256,11 @@ def _metric_values(row: dict[str, str], path: Path, line: int, columns: dict[str
         net = gross - refunds
     if not _fits_float(net):
         raise _csv_error(path, line, columns["gross_sales"], "gross sales minus refunds is out of range. Check the source amounts.")
-    return int(orders > 0), format(net, "f")
+    return converted, format(net, "f")
 
 
 def _write_bundle(
-    output: Path, ledger: dict[str, str], metrics: list[tuple[str, str, int, str]], net_sales_column: str,
+    output: Path, ledger: dict[str, str], metrics: list[tuple[str, str, int, str | None]], net_sales_column: str | None,
 ) -> None:
     existing = f"{output} already exists. Choose a new directory for --output."
     if output.exists() or output.is_symlink():
@@ -257,9 +269,13 @@ def _write_bundle(
     with TemporaryDirectory(prefix=".exports-", dir=output.parent) as temporary:
         stage = Path(temporary) / "bundle"
         stage.mkdir(mode=0o700)
+        metric_header = ("unit_id", "arm", "outcome")
+        if net_sales_column is not None:
+            metric_header += (net_sales_column,)
+        metric_rows = (row[:len(metric_header)] for row in metrics)
         for name, header, rows in (
             ("ledger.csv", ("unit_id", "arm"), ledger.items()),
-            ("metrics.csv", ("unit_id", "arm", "outcome", net_sales_column), metrics),
+            ("metrics.csv", metric_header, metric_rows),
         ):
             with (stage / name).open("w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.writer(handle)
@@ -301,7 +317,7 @@ def _prepare_exports(assignments: Path, outcomes: Path, plan: _Template, output:
         raise ValueError(f"{assignments.name}: no mature assignments in the frozen window. Check the template scope, dates, and follow-up.")
 
     outcome_columns = plan.outcomes.columns
-    metrics: list[tuple[str, str, int, str]] = []
+    metrics: list[tuple[str, str, int, str | None]] = []
     seen_outcomes: set[str] = set()
     matched = unexpected = arm_mismatches = 0
     for line, row in _scoped_rows(outcomes, plan.outcomes, plan.scope):

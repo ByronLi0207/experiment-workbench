@@ -305,6 +305,46 @@ def test_conversion_only_batch_keeps_a_full_length_plan_note(tmp_path, capsys):
     assert json.loads((report / "results.json").read_text(encoding="utf-8"))["config"]["batch_note"] == note
 
 
+def test_conversion_only_batch_reads_training_counts_without_finance_columns(tmp_path):
+    variants = {"standard": "control", "new": "treatment"}
+    keys = {
+        "unit_id": "Enrollment ID", "experiment_id": "Trial ID",
+        "variant": "Reminder Group", "variants": variants,
+    }
+    (tmp_path / "weekly.json").write_text(json.dumps({
+        "snapshot_date": "2026-12-11",
+        "experiments": [{
+            "experiment_id": "orientation-subject", "plan": "plan.json",
+            "window_start": "2026-11-28", "window_end": "2026-12-04", "follow_up_days": 7,
+            "assignments": {**keys, "assigned_at": "Assigned At"},
+            "outcomes": {**keys, "snapshot_date": "Snapshot Date", "orders": "Course Completions 7d"},
+        }],
+    }), encoding="utf-8")
+    (tmp_path / "plan.json").write_text(json.dumps({
+        "experiment": "Orientation reminder subject",
+        "metric": "7-day training completion",
+        "baseline_rate": 0.3, "absolute_lift": 0.4, "planned_total": 40,
+    }), encoding="utf-8")
+    with (tmp_path / "assignments.csv").open("w", encoding="utf-8", newline="") as assignments, (
+        tmp_path / "outcomes.csv"
+    ).open("w", encoding="utf-8", newline="") as outcomes:
+        assigned, observed = csv.writer(assignments), csv.writer(outcomes)
+        assigned.writerow(["Enrollment ID", "Trial ID", "Reminder Group", "Assigned At"])
+        observed.writerow(["Enrollment ID", "Trial ID", "Reminder Group", "Snapshot Date", "Course Completions 7d"])
+        for arm, complete in (("standard", 6), ("new", 14)):
+            for index in range(20):
+                key = [f"{arm}-{index:02}", "orientation-subject", arm]
+                assigned.writerow([*key, "2026-12-04"])
+                observed.writerow([*key, "2026-12-11", int(index < complete)])
+
+    output = tmp_path / "week"
+    assert main(_command(tmp_path, output)) == 0
+    row, = _rows(output / "weekly.csv")
+    assert row["Metric"] == "7-day training completion"
+    assert tuple(float(row[key]) for key in ("Control", "Treatment", "Change")) == pytest.approx((30, 70, 40))
+    assert row["Assignment check"] == "IDs and arms matched"
+
+
 def test_bad_second_export_row_leaves_no_partial_batch(tmp_path, capsys):
     inputs = tmp_path / "inputs"
     shutil.copytree(EXAMPLE, inputs)
