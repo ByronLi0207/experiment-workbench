@@ -124,6 +124,8 @@ def test_canadian_checkout_example_keeps_currency_and_batch(tmp_path, capsys):
 
     result = json.loads((output / "results.json").read_text(encoding="utf-8"))
     assert result["assignment_audit"]["status"] == "complete"
+    assert result["config"]["revenue_guardrail"]["metric_column"] == "net_sales_cad_7d"
+    assert result["revenue_guardrail"]["metric_column"] == "net_sales_cad_7d"
     unit = "CAD per assigned user"
     assert result["revenue_guardrail"]["unit"] == unit
     assert unit in (output / "index.html").read_text(encoding="utf-8")
@@ -136,7 +138,6 @@ def test_canadian_checkout_example_keeps_currency_and_batch(tmp_path, capsys):
         assert "Snapshot December 7, 2026" in row["Batch note"]
         assert row["Overall decision"] == "Rollout criteria met"
         assert row["Check"] == "Pass"
-    assert revenue["Source column"] == "net_sales_cad_7d"
     assert revenue["Arm value unit"] == revenue["Difference unit"] == unit
     assert float(revenue["Required lower bound"]) == -1
     assert float(conversion["Difference"]) == pytest.approx(100 * (26 / 48 - 12 / 48))

@@ -99,7 +99,7 @@ def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path)
     with table.open(newline="", encoding="utf-8-sig") as file:
         reader = csv.DictReader(file)
         assert reader.fieldnames == [
-            "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
+            "Experiment", "Metric", "Arm value unit", "Difference unit",
             "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
             "Required lower bound", "Check", "Batch note", "Overall decision",
         ]
@@ -107,12 +107,11 @@ def test_guardrail_bundle_renders_one_joint_readout_and_preserves_keys(tmp_path)
     assert primary["Experiment"] == revenue["Experiment"] == experiment
     assert primary["Batch note"] == revenue["Batch note"] == batch
     assert primary["Overall decision"] == revenue["Overall decision"] == "Hold rollout"
-    assert primary["Source column"] == "outcome"
+    assert primary["Arm value unit"] == "Percent"
     assert primary["Difference unit"] == "Percentage points"
     assert float(primary["Control"]) == pytest.approx(20)
     assert float(primary["Difference"]) == pytest.approx(25)
     assert primary["Check"] == "Pass"
-    assert revenue["Source column"] == "Net_Revenue_7D_CAD"
     assert revenue["Arm value unit"] == revenue["Difference unit"] == "CAD per assigned user"
     assert revenue["Lower bound"] == "-1.774"
     assert revenue["Required lower bound"] == "-1"

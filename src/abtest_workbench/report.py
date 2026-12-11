@@ -117,14 +117,14 @@ def _joint_metrics(result: dict) -> list[dict]:
     lower = primary["ci_lower"]
     return [
         {
-            "metric": result["metric"], "column": "outcome", "arm_unit": "Percent",
+            "metric": result["metric"], "arm_unit": "Percent",
             "difference_unit": "Percentage points",
             "control": percent(primary["control_rate"]), "treatment": percent(primary["treatment_rate"]),
             "effect": percent(primary["effect"]), "lower": percent(lower), "upper": percent(primary["ci_upper"]),
             "floor": 0, "status": "Unavailable" if lower is None else ("Pass" if lower > 0 else "Hold"),
         },
         {
-            "metric": "Revenue guardrail", "column": revenue["metric_column"], "arm_unit": revenue["unit"],
+            "metric": "Revenue guardrail", "arm_unit": revenue["unit"],
             "difference_unit": revenue["unit"],
             "control": revenue["control_mean"], "treatment": revenue["treatment_mean"], "effect": revenue["effect"],
             "lower": revenue["ci_lower"], "upper": revenue["ci_upper"],
@@ -179,13 +179,13 @@ def _joint_method_note(result: dict) -> str:
 
 def _write_metric_csv(result: dict, path: Path) -> None:
     headers = [
-        "Experiment", "Metric", "Source column", "Arm value unit", "Difference unit",
+        "Experiment", "Metric", "Arm value unit", "Difference unit",
         "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
         "Required lower bound", "Check", "Batch note", "Overall decision",
     ]
     rows = [
         [
-            result["experiment"], metric["metric"], metric["column"], metric["arm_unit"], metric["difference_unit"],
+            result["experiment"], metric["metric"], metric["arm_unit"], metric["difference_unit"],
             metric["control"], metric["treatment"], metric["effect"], 100 * (1 - result["alpha"]),
             metric["lower"], metric["upper"], metric["floor"], metric["status"],
             result["config"].get("batch_note"), result["decision"]["status"],

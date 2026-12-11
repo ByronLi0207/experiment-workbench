@@ -122,12 +122,12 @@ Run one fixed-horizon review with the [synthetic checkout inputs](../examples/ch
 ```sh
 abtest-workbench analyze --input examples/checkout-metrics-7d.csv \
   --config examples/checkout-plan.json \
-  --assignments examples/checkout-assignments.csv --output output/checkout-report
+  --assignments examples/checkout-assignments.csv --output output/checkout-guardrail-report
 ```
 
 ```text
 Hold rollout. The revenue interval lower bound did not clear the loss floor.
-Open output/checkout-report/index.html to review the result and assignment checks.
+Open output/checkout-guardrail-report/index.html to review the result and assignment checks.
 ```
 
 All 278 shoppers matched by ID and arm. The allocation check gave p = 0.857 for the planned 50/50 split.
@@ -144,7 +144,7 @@ For a different currency, set the three-letter `currency` code in `revenue_guard
 
 Use the original shopper key as `unit_id` in both exports. Set `outcome` to 1 for shoppers who placed an order and 0 for everyone else. Include revenue for every assigned shopper, with zero for shoppers who spent nothing. Filter the cohort before export. The analysis ignores date columns. Use `batch_note` for assignment and follow-up windows.
 
-The two rows appear in `index.html`, `executive-summary.pdf` and `metric-results.csv` in the same folder. Each CSV row includes its own `Check` and the `Overall decision`. If the plan includes `batch_note`, both rows include it as `Batch note`. The CSV omits columns with no values. The plan, input digests, unrounded results and interval methods are in `results.json`. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
+The two rows appear in `index.html`, `executive-summary.pdf` and `metric-results.csv` in the same folder. Each CSV row includes `Arm value unit`, `Difference unit`, its own `Check` and the `Overall decision`. If the plan includes `batch_note`, both rows include it as `Batch note`. The CSV omits columns with no values. The plan and `results.json` identify the revenue input column as `revenue_guardrail.metric_column`. The JSON also records input digests, unrounded results and interval methods. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
 
 ### Review a Canadian checkout batch
 
