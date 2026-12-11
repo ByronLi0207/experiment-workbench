@@ -124,6 +124,19 @@ def test_binary_csv_accepts_spreadsheet_export(tmp_path):
     assert digest == hashlib.sha256(csv_bytes).hexdigest()
 
 
+def test_binary_csv_lists_all_missing_headers_to_rename_or_add(tmp_path):
+    path = tmp_path / "outcomes.csv"
+    path.write_text("user_id,variant,converted\r\nU1,control,1\r\n", encoding="utf-8-sig")
+
+    with pytest.raises(ValueError) as error:
+        load_experiment_csv(path)
+
+    assert str(error.value) == (
+        "outcomes.csv: CSV line 1: Missing required headers (arm, outcome, unit_id). "
+        "Rename the corresponding columns or add them to the export."
+    )
+
+
 @pytest.mark.parametrize("paired", [False, True])
 def test_assignment_and_roster_accept_normalized_headers(tmp_path, paired):
     path = tmp_path / "assignments.csv"
@@ -145,7 +158,7 @@ def test_assignment_and_roster_accept_normalized_headers(tmp_path, paired):
     ("csv_text", "message"),
     [
         ("unit_id,arm,outcome, ARM \n", r"line 1, column arm.*duplicate"),
-        ("unit_id,arm,purchase\n", r"line 1, column outcome.*missing"),
+        ("unit_id,arm,purchase\n", r"line 1: Missing required headers \(outcome\).*Rename"),
         ("unit_id,arm,outcome\n\nu,control,\n", r"line 3, column outcome.*0 or 1"),
         ("unit_id,arm,outcome\n\nu,control\n", r"line 3, column outcome.*missing"),
         ("unit_id,arm,outcome,covariate\nu,control,1,\n", r"line 2, column covariate.*finite"),

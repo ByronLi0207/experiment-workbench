@@ -11,8 +11,8 @@ from typing import Optional, Sequence
 
 from . import __version__
 from .analysis import (
-    MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze, load_assignment_csv, load_experiment_csv,
-    load_paired_roster_csv, read_config, write_reconciliation,
+    FIXED_HORIZON_UNAVAILABLE, MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze,
+    load_assignment_csv, load_experiment_csv, load_paired_roster_csv, read_config, write_reconciliation,
 )
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
 from .statistics import SPARSE_PLANNING_WARNING, plan_continuous_sample_size, plan_sample_size
@@ -311,12 +311,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from .report import decision_heading, write_reports
 
         write_reports(result, args.output)
+        decision = result["decision"]
         if "revenue_guardrail" in result:
-            print(f"{decision_heading(result)}. {result['decision']['detail']}")
+            print(f"{decision_heading(result)}. {decision['detail']}")
         else:
             effect = result["primary"]["effect"]
             lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
             print(f"{decision_heading(result)}: {lift}")
+            if decision["status"] == FIXED_HORIZON_UNAVAILABLE and result["planned_total"] is not None:
+                print(decision["detail"])
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         if reconciliation_written:
             print(f"Reconciliation differences saved to {args.reconciliation_output}.")

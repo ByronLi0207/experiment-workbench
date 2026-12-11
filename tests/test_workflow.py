@@ -210,6 +210,16 @@ def test_missing_horizon_and_srm_gate(tmp_path):
     assert results_at(output)["decision"]["status"] == "Fixed-horizon decision unavailable"
 
 
+def test_analyze_summary_explains_outcome_count_shortfall(tmp_path, capsys):
+    rows = [(f"{arm}-{index}", arm, index % 2) for arm in ("control", "treatment") for index in range(80)]
+    code, _ = run(tmp_path, export(tmp_path, rows), config_for(tmp_path, planned_total=396))
+    assert code == 0
+    summary = capsys.readouterr().out
+    assert "Fixed-horizon decision unavailable" in summary
+    assert "The CSV contains 160 outcomes, and the plan calls for 396." in summary
+    assert "one mature outcome per unit in the planned cohort" in summary
+
+
 def test_paired_analysis_uses_ordinal_order_and_sharp_null(tmp_path):
     columns = ("unit_id", "arm", "outcome", "pair_order")
     rows = [(f"c{index}", "control", 0, index) for index in range(10, 0, -1)]

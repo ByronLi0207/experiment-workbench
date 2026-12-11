@@ -70,6 +70,10 @@ Run `sh scripts/ci.sh fast` from the repository root with [uv](https://docs.astr
 
 Run the demo to rebuild the report under `output/demo/`. The first run downloads and verifies the 4 MB CSV from the [2008 MineThatData challenge](https://blog.minethatdata.com/2008/03/minethatdata-e-mail-analytics-and-data.html). The publisher provides the file for public analysis and gives no explicit redistribution license. See the [data notes](data/README.md).
 
+```sh
+abtest-workbench demo
+```
+
 MIT license.
 
 Developed with AI coding assistants under the author's direction.

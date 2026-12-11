@@ -12,7 +12,6 @@ mkdir -p .cache/tmp output
 ci_run=$(mktemp -d output/ci.XXXXXX)
 archive_test=tests/test_data.py::test_publisher_csv_matches_challenge_table_if_cached
 export TMPDIR="$PWD/.cache/tmp"
-export UV_CACHE_DIR="${UV_CACHE_DIR:-$PWD/.cache/uv}"
 export MPLCONFIGDIR="${MPLCONFIGDIR:-$PWD/.cache/matplotlib}"
 
 if [ "$mode" = "demo" ]; then

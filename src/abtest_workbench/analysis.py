@@ -32,6 +32,7 @@ from .statistics import (
 
 OUTCOME_DISCLOSURE_MINIMUM = 5
 MIN_PLANNED_TOTAL = 4
+FIXED_HORIZON_UNAVAILABLE = "Fixed-horizon decision unavailable"
 _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
 
 
@@ -228,7 +229,11 @@ def _input_csv(
         fields.add(name)
     missing = required - fields
     if missing:
-        raise _csv_error(path, header_line, ", ".join(sorted(missing)), "required header is missing. Add it to the export.")
+        missing_names = ", ".join(sorted(missing))
+        raise ValueError(
+            f"{path.name}: CSV line {header_line}: Missing required headers ({missing_names}). "
+            "Rename the corresponding columns or add them to the export."
+        )
     if excluded is not None and excluded in fields:
         raise _csv_error(path, header_line, excluded, f"paired roster must exclude the {excluded} column")
 
@@ -697,11 +702,18 @@ def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dic
             "detail": "The export needs matured outcomes in both arms to estimate lift.",
             "tone": "hold",
         }
-    enrolled = primary["n_control"] + primary["n_treatment"]
-    if not archival and config.planned_total != enrolled:
+    observed_total = primary["n_control"] + primary["n_treatment"]
+    planned_total = config.planned_total
+    if not archival and planned_total != observed_total:
+        detail = "Interpret fixed-sample inference at the predeclared total. The export and plan must agree."
+        if planned_total is not None:
+            detail = (
+                f"The CSV contains {observed_total:,} outcomes, and the plan calls for {planned_total:,}. "
+                "Check that the export contains one mature outcome per unit in the planned cohort."
+            )
         return {
-            "status": "Fixed-horizon decision unavailable",
-            "detail": "Interpret fixed-sample inference at the predeclared total. The export and plan must agree.",
+            "status": FIXED_HORIZON_UNAVAILABLE,
+            "detail": detail,
             "tone": "hold",
         }
     if primary["sparse"]:

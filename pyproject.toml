@@ -37,6 +37,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/abtest_workbench"]
 
+[tool.hatch.build.targets.sdist]
+# Keep CI artifacts out of sdists even if Hatchling skips .gitignore rules.
+exclude = ["/.cache", "/output"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
