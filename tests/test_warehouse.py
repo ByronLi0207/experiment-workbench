@@ -271,3 +271,86 @@ def test_parse_written_calendar_date():
     assert parse_export_date("2026/11/16") == date(2026, 11, 16)
     with pytest.raises(ValueError, match="Enter a valid date"):
         parse_export_date("11/16/26")
+
+
+def test_pipe_outcomes_preserve_mapped_headers_ids_and_amounts(tmp_path):
+    assignments, outcomes, template = inputs(tmp_path)
+    assignment_header, *assigned = read_csv(assignments)
+    for row in assigned:
+        if row and row[0] == "shop-été":
+            row[0] = "shop|été"
+    write_csv(assignments, assignment_header, assigned)
+
+    outcome_header, *observed = read_csv(outcomes)
+    for row in observed:
+        if row and row[0] == "shop-été":
+            row[0] = "shop|été"
+    outcome_header[0] = "Rider|Key"
+    with outcomes.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter="|")
+        writer.writerow([*outcome_header, "Customer"])
+        writer.writerows([*row, "wrong-id"] if row else row for row in observed)
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["outcomes"].update({"delimiter": "|", "unit_id": "Rider|Key"})
+    template.write_text(json.dumps(fields), encoding="utf-8-sig")
+
+    output = tmp_path / "normalized"
+    summary = prepare_exports(assignments, outcomes, template, output)
+    assert (summary.matched_outcomes, summary.unexpected_outcomes, summary.arm_mismatches) == (2, 0, 0)
+    assert read_csv(output / "ledger.csv") == [["unit_id", "arm"], ["00042", "control"], ["shop|été", "treatment"]]
+    assert read_csv(output / "metrics.csv")[1:] == [
+        ["00042", "control", "1", "1239.13"], ["shop|été", "treatment", "0", "-2.84"],
+    ]
+
+
+@pytest.mark.parametrize(("row", "message"), [
+    ('00042|v0|2026-11-30|1|12.50|0|CA|unquoted', "unexpected field. Enclose values containing '|'"),
+    ('00042|v0|2026-11-30|""|12.50|0|CA', "Paid order count is blank"),
+    ('00042|v0|2026-11-30|1|12,50|0|CA', "enter a finite number with a decimal point"),
+])
+def test_bad_pipe_outcomes_explain_error_without_publishing(tmp_path, row, message):
+    assignments, outcomes, template = inputs(tmp_path)
+    header, *_ = read_csv(outcomes)
+    outcomes.write_bytes(("\ufeff" + "|".join(header) + "\r\n" + row + "\r\n").encode("utf-8"))
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["outcomes"]["delimiter"] = "|"
+    template.write_text(json.dumps(fields), encoding="utf-8-sig")
+
+    output = tmp_path / "normalized"
+    with pytest.raises(ValueError) as error:
+        prepare_exports(assignments, outcomes, template, output)
+    assert "warehouse-outcomes.csv: CSV line 2" in str(error.value)
+    assert message in str(error.value)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("delimiter", ["||", [], None])
+def test_bad_warehouse_delimiter_is_a_configuration_error(tmp_path, delimiter):
+    assignments, outcomes, template = inputs(tmp_path)
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["outcomes"]["delimiter"] = delimiter
+    template.write_text(json.dumps(fields), encoding="utf-8-sig")
+
+    output = tmp_path / "normalized"
+    with pytest.raises(ValueError, match=r"outcomes\.delimiter: use"):
+        prepare_exports(assignments, outcomes, template, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("quote_all", [False, True])
+def test_wrong_warehouse_delimiter_does_not_guess_other_separator(tmp_path, quote_all):
+    assignments, outcomes, template = inputs(tmp_path)
+    if quote_all:
+        rows = read_csv(outcomes)
+        with outcomes.open("w", encoding="utf-8-sig", newline="") as handle:
+            csv.writer(handle, quoting=csv.QUOTE_ALL).writerows(rows)
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["outcomes"]["delimiter"] = "|"
+    template.write_text(json.dumps(fields), encoding="utf-8-sig")
+
+    output = tmp_path / "normalized"
+    with pytest.raises(ValueError) as error:
+        prepare_exports(assignments, outcomes, template, output)
+    assert "warehouse-outcomes.csv: CSV line 1" in str(error.value)
+    assert 'Check the "delimiter" setting' in str(error.value)
+    assert not output.exists()

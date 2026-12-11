@@ -106,6 +106,74 @@ def test_explicit_decimal_comma_reads_fractional_values(tmp_path, capsys):
     assert json.loads(output.out)["effect"] == 1.25
 
 
+def test_call_log_duration_export_matches_welch_in_seconds(tmp_path, capsys):
+    ledger = tmp_path / "assignments.csv"
+    ledger.write_text("unit_id,arm\n001,control\n002,control\n003,treatment\n004,treatment\n", encoding="utf-8")
+    csv_text = (
+        "SESSION ID,IVR FLOW,QUEUE TIME\n"
+        "001,Standard routing,00:01:14\n002,Standard routing,00:01:32\n"
+        "003,Priority menu,00:00:47\n004,Priority menu,00:00:55\n"
+    )
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--unit-column", "SESSION ID", "--arm-column", "IVR FLOW",
+        "--control-label", "Standard routing", "--metric-column", "QUEUE TIME",
+        "--assignments", str(ledger), "--number-format", "duration-hms",
+    )
+    assert code == 0, output.err
+    assert output.err == ""
+    result = json.loads(output.out)
+    assert result["metric_unit"] == "seconds"
+    assert result["assignment_audit"]["status"] == "complete"
+    assert_welch(result, [74, 92], [47, 55], .05)
+
+
+def test_duration_export_honors_selected_header_and_elapsed_hours(tmp_path, capsys):
+    csv_text = (
+        "\ufeffunit_id,user_id,arm,variant,outcome,Queue wait\r\n"
+        'c\u00e91,decoy,control,other,700,"24:00:00"\r\n'
+        "c\u00e92,decoy,control,other,900,24:00:20\r\n"
+        "t\u00e91,decoy,treatment,other,800,24:00:30\r\n"
+        "t\u00e92,decoy,treatment,other,801,24:00:50\r\n"
+    )
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--metric-column", "Queue wait", "--number-format", "duration-hms",
+    )
+    assert code == 0, output.err
+    result = json.loads(output.out)
+    assert result["input_columns"] == {"unit_id": "unit_id", "arm": "arm", "outcome": "Queue wait"}
+    assert_welch(result, [86400, 86420], [86430, 86450], .05)
+
+
+@pytest.mark.parametrize(
+    ("amount", "diagnostic"),
+    [
+        ("", "missing metric value"),
+        ("00:60:00", "expected an elapsed duration"),
+        ("00:00:60", "expected an elapsed duration"),
+        ("00:00:12,5", "expected an elapsed duration"),
+        ("\u0660\u0660:00:05", "expected an elapsed duration"),
+        ("1,250", "expected an elapsed duration"),
+    ],
+)
+def test_duration_export_rejects_malformed_values_with_column_context(tmp_path, capsys, amount, diagnostic):
+    csv_text = f'unit_id,arm,Wait\nc1,control,"{amount}"\n'
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--metric-column", "Wait", "--number-format", "duration-hms",
+    )
+    assert code == 2
+    assert output.out == ""
+    assert f"export.csv: CSV line 2, column Wait: {diagnostic}" in output.err
+
+
+def test_duration_export_with_one_valid_row_requires_two_rows_per_arm(tmp_path, capsys):
+    code, output = run_analysis(
+        tmp_path, capsys, "unit_id,arm,outcome\nc1,control,00:00:00\n", "--number-format", "duration-hms",
+    )
+    assert code == 2
+    assert output.out == ""
+    assert "Welch inference requires at least two rows per arm (control: 1, treatment: 0)" in output.err
+
+
 @pytest.mark.parametrize("separator", ["\u202f", "\u00a0"], ids=["narrow-no-break", "no-break"])
 def test_decimal_comma_accepts_french_thousands_groups(tmp_path, capsys, separator):
     csv_text = (

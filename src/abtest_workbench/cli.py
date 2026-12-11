@@ -63,6 +63,10 @@ def _parser() -> argparse.ArgumentParser:
     custom.add_argument("--assignment-control-label", help="control arm value in --assignments (pair with the treatment label)")
     custom.add_argument("--assignment-treatment-label", help="treatment arm value in --assignments (pair with the control label)")
     custom.add_argument("--pair-roster", type=Path, help="predeclared unit_id,arm,pair_order roster for paired mode")
+    custom.add_argument("--pair-roster-unit-column", help="unit ID header in --pair-roster (default unit_id)")
+    custom.add_argument("--pair-roster-arm-column", help="arm header in --pair-roster (default arm)")
+    custom.add_argument("--pair-roster-order-column", help="pair order header in --pair-roster (default pair_order)")
+    custom.add_argument("--pair-order-column", help="pair order header in --input for paired mode (default pair_order)")
     custom.add_argument(
         "--include-pair-trace", action="store_true",
         help="include ordered pair evidence in an internal paired report",
@@ -73,8 +77,8 @@ def _parser() -> argparse.ArgumentParser:
     continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
     continuous.add_argument("--outcome-column", "--metric-column", help="numeric outcome column (default outcome)")
     continuous.add_argument(
-        "--number-format", choices=("decimal-point", "decimal-comma"),
-        help='use decimal-point for "1,250.00" or decimal-comma for "1.250,00"',
+        "--number-format", choices=("decimal-point", "decimal-comma", "duration-hms"),
+        help='use decimal-point for "1,250.00", decimal-comma for "1.250,00", or duration-hms for "00:01:14"',
     )
     continuous.add_argument("--alpha", type=float, default=0.05, help="two-sided significance level (default 0.05)")
     continuous.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger")
@@ -302,7 +306,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 decision = result["decision"]
                 print(f"{decision['status']}. {decision['detail']}")
             else:
-                print(f"Estimated average difference in {result['metric_column']}: {result['effect']:+.4g} (treatment minus control).")
+                metric = result["metric_column"]
+                if "metric_unit" in result:
+                    metric += f" ({result['metric_unit']})"
+                print(f"Estimated average difference in {metric}: {result['effect']:+.4g} (treatment minus control).")
                 print(f"Mean was {result['control_mean']:.4g} in control and {result['treatment_mean']:.4g} in treatment.")
                 confidence = 100 * (1 - result["alpha"])
                 print(f"{confidence:g}% confidence interval: {result['ci_lower']:.4g} to {result['ci_upper']:.4g}.")
@@ -328,8 +335,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             }
             if args.assignments is None and any(value is not None for value in assignment_options.values()):
                 raise ValueError("Assignment column and label options require --assignments")
+            roster_options = {
+                "unit_column": args.pair_roster_unit_column, "arm_column": args.pair_roster_arm_column,
+                "order_column": args.pair_roster_order_column,
+            }
+            if args.pair_roster is None and any(value is not None for value in roster_options.values()):
+                raise ValueError("Pair roster column options require --pair-roster")
             if config is None and (args.pair_roster is not None or args.include_pair_trace):
                 raise ValueError("--pair-roster and --include-pair-trace require --config with a randomized_pairs plan")
+            if args.pair_order_column is not None and (config is None or config.design != "randomized_pairs"):
+                raise ValueError("--pair-order-column requires --config with a randomized_pairs plan")
             guardrail = config.revenue_guardrail if config is not None else None
             if guardrail is not None and args.assignments is None:
                 raise ValueError(f"{args.config.name}: revenue_guardrail requires --assignments with the full ledger")
@@ -348,7 +363,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 revenue_column=guardrail.metric_column if guardrail is not None else None,
                 columns=CsvColumns(args.unit_column, args.arm_column, args.outcome_column, args.control_label),
                 used_columns=used_columns, used_labels=used_labels,
-                allow_pair_order=config is not None,
+                allow_pair_order=config is not None, pair_order_column=args.pair_order_column,
             )
             provenance = {"label": "User-supplied experiment export", "sha256": digest}
             assignments = None
@@ -359,7 +374,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             roster = None
             if args.pair_roster is not None:
                 roster, provenance["paired_roster_sha256"] = load_paired_roster_csv(
-                    args.pair_roster, duplicates=assignment_duplicates,
+                    args.pair_roster, duplicates=assignment_duplicates, **roster_options,
                 )
             if differences_path is not None and (roster is None or rows.pair_order is not None):
                 reconciliation_written = write_reconciliation(

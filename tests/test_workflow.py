@@ -303,6 +303,129 @@ def test_paired_report_before_first_completed_pair_shows_validated_roster(tmp_pa
         assert "requires a reconciled predeclared pair roster" not in report
 
 
+def test_paired_roster_reads_dispatch_headers(tmp_path, capsys):
+    roster = tmp_path / "dispatch.csv"
+    roster.write_text(
+        "Premise ID,Guide allocation,Planned sequence\n"
+        "00001,control,1\n00002,treatment,1\n00003,control,2\n00004,treatment,2\n",
+        encoding="utf-8",
+    )
+    data = export(tmp_path, [("00001", "control", 0, 1), ("00002", "treatment", 1, 1)],
+                  ("unit_id", "arm", "outcome", "pair_order"))
+    differences = tmp_path / "differences.csv"
+    code, output = run(tmp_path, data, config_for(tmp_path, design="randomized_pairs"), extra=(
+        "--pair-roster", str(roster), "--pair-roster-unit-column", "Premise ID",
+        "--pair-roster-arm-column", "Guide allocation", "--pair-roster-order-column", "Planned sequence",
+        "--reconciliation-output", str(differences),
+    ))
+    assert code == 0
+    result = results_at(output)
+    assert result["assignment_audit"]["status"] == "complete"
+    assert result["assignment_audit"]["pending_pairs"] == 1
+    assert result["provenance"]["paired_roster_sha256"] == hashlib.sha256(roster.read_bytes()).hexdigest()
+    assert not differences.exists()
+    assert "No assignment differences found." in capsys.readouterr().out
+
+
+def test_paired_outcomes_read_exported_monitoring_sequence(tmp_path, capsys):
+    roster = tmp_path / "roster.csv"
+    roster.write_text("unit_id,arm,pair_order\n00001,control,1\n00002,treatment,1\n", encoding="utf-8")
+    data = export(tmp_path, [("00002", "treatment", 1, 1), ("00001", "control", 0, 1)],
+                  ("unit_id", "arm", "outcome", "Monitoring sequence"))
+    code, output = run(tmp_path, data, config_for(tmp_path, design="randomized_pairs"), extra=(
+        "--pair-roster", str(roster), "--pair-order-column", "Monitoring sequence",
+    ))
+    assert code == 0
+    result = results_at(output)
+    assert result["assignment_audit"]["reconciled_pairs"] == 1
+    assert result["input_columns"]["pair_order"] == "Monitoring sequence"
+    assert "pair_order='Monitoring sequence'" in capsys.readouterr().out
+
+
+def test_paired_column_overrides_win_and_canonical_headers_keep_priority(tmp_path):
+    roster = tmp_path / "dispatch.csv"
+    roster.write_bytes((
+        "\ufeffunit_id,arm,pair_order,Premise ID,Guide allocation,Planned sequence\r\n"
+        "00099,treatment,2,00001,control,1\r\n"
+        "m\u00e8tre-02,control,2,m\u00e8tre-02,treatment,1\r\n"
+    ).encode("utf-8"))
+    data = tmp_path / "activations.csv"
+    data.write_bytes((
+        "\ufeffunit_id,user_id,arm,variant,outcome,converted,pair_order,Monitoring sequence\r\n"
+        "00001,00099,control,treatment,0,1,2,1\r\n"
+        "m\u00e8tre-02,other,treatment,control,1,0,2,1\r\n"
+    ).encode("utf-8"))
+    config = config_for(tmp_path, design="randomized_pairs")
+    code, output = run(tmp_path, data, config, extra=(
+        "--pair-roster", str(roster), "--pair-roster-unit-column", "Premise ID",
+        "--pair-roster-arm-column", "Guide allocation", "--pair-roster-order-column", "Planned sequence",
+        "--pair-order-column", "Monitoring sequence", "--include-pair-trace",
+    ))
+    assert code == 0
+    result = results_at(output)
+    assert result["input_columns"] == {
+        "unit_id": "unit_id", "arm": "arm", "outcome": "outcome", "pair_order": "Monitoring sequence",
+    }
+    assert result["assignment_audit"]["status"] == "complete"
+    assert result["assignment_audit"]["reconciled_pairs"] == 1
+    assert result["primary"]["effect"] == 1.0
+
+
+@pytest.mark.parametrize("side", ["roster", "outcomes"])
+@pytest.mark.parametrize("order", ["", "1,0", "1_0", "9223372036854775808"])
+def test_paired_mapped_order_rejects_invalid_integer_cells(tmp_path, capsys, side, order):
+    roster_value, outcomes_value = (order, "1") if side == "roster" else ("1", order)
+    roster = tmp_path / "dispatch.csv"
+    roster.write_text(
+        "unit_id,arm,pair_order,Planned sequence\n"
+        f'00001,control,1,"{roster_value}"\n00002,treatment,1,1\n',
+        encoding="utf-8",
+    )
+    data = export(
+        tmp_path, [("00001", "control", 0, 1, outcomes_value),
+                   ("00002", "treatment", 1, 1, 1)],
+        ("unit_id", "arm", "outcome", "pair_order", "Monitoring sequence"),
+    )
+    code, output = run(tmp_path, data, config_for(tmp_path, design="randomized_pairs"), extra=(
+        "--pair-roster", str(roster), "--pair-roster-order-column", "Planned sequence",
+        "--pair-order-column", "Monitoring sequence",
+    ))
+    assert code == 2
+    selected = "dispatch.csv: CSV line 2, column Planned sequence" if side == "roster" else (
+        "data.csv: CSV line 2, column Monitoring sequence"
+    )
+    assert f"{selected}: enter a positive integer" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("options,error", [
+    (("--pair-roster-unit-column", "Unknown"), "Missing required headers (unknown)"),
+    (("--pair-roster-arm-column", " unit_ID "), "Choose separate unit, arm and order headers"),
+    (("--pair-order-column", "Unknown"), "--pair-order-column must name a header in the export"),
+    (("--pair-order-column", " unit_ID "), "map the pair order to a separate column"),
+])
+def test_paired_explicit_header_errors_do_not_fall_back_to_canonical_columns(tmp_path, capsys, options, error):
+    roster = tmp_path / "dispatch.csv"
+    roster.write_text("unit_id,arm,pair_order\n00001,control,1\n00002,treatment,1\n", encoding="utf-8")
+    data = export(tmp_path, [("00001", "control", 0, 1), ("00002", "treatment", 1, 1)],
+                  ("unit_id", "arm", "outcome", "pair_order"))
+    code, output = run(tmp_path, data, config_for(tmp_path, design="randomized_pairs"), extra=(
+        "--pair-roster", str(roster), *options,
+    ))
+    assert code == 2
+    assert error in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_paired_mapped_sequence_identifies_incomplete_single_row(tmp_path, capsys):
+    data = export(tmp_path, [("00001", "control", 0, 1)], ("unit_id", "arm", "outcome", "Monitoring sequence"))
+    code, output = run(tmp_path, data, config_for(tmp_path, design="randomized_pairs"),
+                       extra=("--pair-order-column", "Monitoring sequence"))
+    assert code == 2
+    assert "CSV line 2, column 'Monitoring sequence': pair_order 1 has no treatment outcome" in capsys.readouterr().err
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "additional_rows,line,diagnosis",
     [

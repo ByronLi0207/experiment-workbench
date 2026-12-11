@@ -27,6 +27,7 @@ _NUMBER = re.compile(
     r"|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
 )
 _SWAP_SEPARATORS = str.maketrans(".,", ",.")
+_DURATION_HMS = re.compile(r"([0-9]{2}):([0-5][0-9]):([0-5][0-9])")
 
 
 def _metric_value(
@@ -37,6 +38,15 @@ def _metric_value(
         raise _csv_error(
             path, line, column, "missing metric value. Restore the value from the source export."
         )
+    if number_format == "duration-hms":
+        duration = _DURATION_HMS.fullmatch(text)
+        if duration is None:
+            raise _csv_error(
+                path, line, column,
+                "expected an elapsed duration as HH:MM:SS with minutes and seconds from 00 through 59.",
+            )
+        hours, minutes, seconds = map(int, duration.groups())
+        return float(hours * 3600 + minutes * 60 + seconds)
     decimal_comma = number_format == "decimal-comma"
     normalized = text.translate(_SWAP_SEPARATORS) if decimal_comma else text
     currency = normalized.startswith(("$", "+$", "-$"))
@@ -172,8 +182,8 @@ def analyze_continuous(
         if columns.outcome_column is not None:
             raise ValueError("supply a single outcome column")
         columns = replace(columns, outcome_column=metric_column)
-    if number_format not in {None, "decimal-point", "decimal-comma"}:
-        raise ValueError("number-format must be decimal-point or decimal-comma")
+    if number_format not in {None, "decimal-point", "decimal-comma", "duration-hms"}:
+        raise ValueError("number-format must be decimal-point, decimal-comma, or duration-hms")
     if not 0 < alpha < 1:
         raise ValueError("alpha must be strictly between 0 and 1")
     if not 0 < treatment_share < 1:
@@ -196,6 +206,8 @@ def analyze_continuous(
     if columns is not None:
         metric = input_columns["outcome"].casefold()
         input_fields = {"input_columns": input_columns, "input_labels": labels.source}
+    if number_format == "duration-hms":
+        input_fields["metric_unit"] = "seconds"
     n_control, n_treatment = len(control), len(treatment)
     audit_fields = {}
     if assignments is not None:

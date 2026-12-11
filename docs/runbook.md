@@ -292,6 +292,26 @@ Reconciliation differences saved to private/training/missing-enrollments.csv.
 
 The subject-line trial went from 37.50% to 66.67%, a change of +29.17 percentage points (95% interval 9.18 to 46.10). The timing trial stays on hold with 3 of 96 mature outcomes missing. Use the private CSV to look up those enrollments.
 
+### Read pipe-delimited warehouse exports
+
+Set `"delimiter": "|"` in either column map for `weekly-batch` or `prepare-exports` when that file uses pipes. A map without the setting keeps comma-separated input. Include a header row and double-quote values containing the delimiter.
+
+```sh
+python3 examples/weekly-fare-notice.py
+abtest-workbench weekly-batch --assignments private/fare-notice/assignments.txt \
+  --outcomes private/fare-notice/activations.csv --batch private/fare-notice/weekly.json \
+  --output output/weekly-fare-notice --reconciliation-output private/fare-notice/differences.csv
+```
+
+```text
+Decisions reported: Evidence of a higher rate (1).
+Weekly report ready: 1 metric from 1 report.
+No assignment differences found. No reconciliation CSV was written.
+Reports saved to output/weekly-fare-notice (weekly.csv and weekly.md).
+```
+
+The synthetic fare-cap notice trial joins a quoted pipe-delimited assignment export to a comma-separated activation snapshot. Seven-day activation was 28% and 51%, a change of +23.00 percentage points (95% interval 9.47 to 35.39).
+
 ### Export a batch repair list
 
 Add `--reconciliation-output` to the same weekly batch command. This synthetic checkout example uses [236 assignments](../examples/weekly-checkout-repair/assignments.csv), [216 outcomes](../examples/weekly-checkout-repair/outcomes.csv) and a [batch file](../examples/weekly-checkout-repair/batch.json) for address autofill and delivery estimates. The window is November 28 to December 4, 2026, with a December 11 snapshot in Pacific time and seven days of follow-up. Both plans use 95% intervals and a revenue floor of −1 CAD per assigned user. Sixteen recent assignments fall outside the mature window.
@@ -423,6 +443,33 @@ missing or the files disagree, the report holds the decision. The tool records a
 fingerprint of the supplied roster in `results.json`. Record when you fixed the
 roster, how you randomized each pair and how you revealed the outcomes.
 
+Use `--pair-order-column` for the outcome export's sequence header and the
+`--pair-roster-*-column` options for the roster's own header names. Each option
+selects its named header, and the roster still uses `control` and `treatment`
+for arm values.
+
+The synthetic energy program example checks 24 completed pairs against a
+32-pair dispatch roster. Run it from the clone root for an internal weekly review.
+
+```sh
+python3 examples/paired-energy.py private/paired-energy
+abtest-workbench analyze --input private/paired-energy/activations.csv \
+  --config private/paired-energy/plan.json --unit-column 'Premise key' \
+  --arm-column 'Guide delivered' --outcome-column 'Schedule active within 7 days' \
+  --control-label 'Standard guide' --pair-order-column 'Monitoring sequence' \
+  --pair-roster private/paired-energy/dispatch.csv --pair-roster-unit-column 'Premise ID' \
+  --pair-roster-arm-column 'Guide allocation' --pair-roster-order-column 'Planned sequence' \
+  --include-pair-trace --output private/paired-energy/report \
+  --reconciliation-output private/paired-energy/differences.csv
+```
+
+```text
+Sequential threshold pending: +25.00 pp observed lift
+CSV columns used: unit_id='Premise key', arm='Guide delivered', outcome='Schedule active within 7 days', pair_order='Monitoring sequence'.
+Open private/paired-energy/report/index.html to review the result and assignment checks.
+No assignment differences found. No reconciliation CSV was written.
+```
+
 Follow the [paired design assumptions](methodology.md#design-and-estimand) and
 fix the follow-up rule. The paired report shows the raw difference descriptively
 and includes independent-arm power for reference. The default bundle omits
@@ -484,6 +531,22 @@ Mean was 1257 in control and 1192 in treatment.
 95% confidence interval: -84.47 to -45.57.
 Analyzed 12 control and 12 treatment rows. Use --details for JSON.
 CSV columns used: unit_id='Run ID', arm='Recipe', outcome='Seal cycle (ms)'.
+```
+
+Use `--number-format duration-hms` for elapsed times such as `00:01:14`, with two digits per field and minutes and seconds from `00` through `59`. The report expresses means, differences and intervals in seconds.
+
+```sh
+abtest-workbench analyze-continuous --input examples/contact-center-queue.csv \
+  --unit-column 'SESSION ID' --arm-column 'IVR FLOW' --metric-column 'QUEUE TIME' \
+  --control-label 'Standard routing' --number-format duration-hms
+```
+
+```text
+Estimated average difference in queue time (seconds): -27.75 (treatment minus control).
+Mean was 80.83 in control and 53.08 in treatment.
+95% confidence interval: -52.71 to -2.792.
+Analyzed 12 control and 12 treatment rows. Use --details for JSON.
+CSV columns used: unit_id='SESSION ID', arm='IVR FLOW', outcome='QUEUE TIME'.
 ```
 
 Select `revenue` from the same platform export to read dollar values directly, including `$12.50`, `"$1,234.00"`, and accounting negatives such as `"($1,234.00)"`. Percentages in a numeric outcome are read as fractions (`12.5%` becomes `0.125`).

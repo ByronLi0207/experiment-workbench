@@ -44,7 +44,7 @@ _BINARY_EXPORT_VALUES = {
 
 
 def input_columns_note(columns: dict[str, str]) -> str:
-    if not any(columns.get(role, role).casefold() != role for role in ("unit_id", "arm", "outcome")):
+    if not any(columns.get(role, role).casefold() != role for role in ("unit_id", "arm", "outcome", "pair_order")):
         return ""
     selected = ", ".join(f"{role}={header!r}" for role, header in columns.items())
     return f"CSV columns used: {selected}."
@@ -146,6 +146,7 @@ class ExperimentRows:
     pair_order: Optional[np.ndarray] = None
     pair_source_lines: Optional[np.ndarray] = None
     revenue: Optional[list[float | Fraction]] = None
+    pair_order_column: str = "pair_order"
 
 
 @dataclass(frozen=True)
@@ -200,7 +201,9 @@ def _csv_error(path: Path, line: int, column: str, message: str) -> ValueError:
     return ValueError(f"{path.name}: CSV line {line}, column {column}: {message}")
 
 
-def _csv_records(path: Path, handle: TextIO, *, quote_hint: str) -> Iterator[tuple[int, list[str]]]:
+def _csv_records(
+    path: Path, handle: TextIO, *, quote_hint: str, delimiter: str = ",",
+) -> Iterator[tuple[int, list[str]]]:
     def checked_lines() -> Iterator[str]:
         # The decoder marks invalid bytes so we can locate them even in a quoted multiline record.
         for line, text in enumerate(handle, start=1):
@@ -209,7 +212,7 @@ def _csv_records(path: Path, handle: TextIO, *, quote_hint: str) -> Iterator[tup
                 raise _csv_error(path, line, str(invalid.start() + 1), "invalid UTF-8 byte. Save the CSV as UTF-8.")
             yield text
 
-    reader = csv.reader(checked_lines(), strict=True, skipinitialspace=True)
+    reader = csv.reader(checked_lines(), delimiter=delimiter, strict=True, skipinitialspace=True)
     while True:
         line = reader.line_num + 1
         try:
@@ -222,12 +225,15 @@ def _csv_records(path: Path, handle: TextIO, *, quote_hint: str) -> Iterator[tup
             yield line, row
 
 
-def _check_csv_width(path: Path, line: int, row: list[str], names: list[str]) -> None:
+def _check_csv_width(path: Path, line: int, row: list[str], names: list[str], *, delimiter: str = ",") -> None:
     if len(row) < len(names):
         column = names[len(row)] or str(len(row) + 1)
         raise _csv_error(path, line, column, "missing field. Include a cell for every header.")
     if len(row) > len(names):
-        raise _csv_error(path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes.")
+        separator = "commas" if delimiter == "," else repr(delimiter)
+        raise _csv_error(
+            path, line, str(len(names) + 1), f"unexpected field. Enclose values containing {separator} in quotes.",
+        )
 
 
 @dataclass(frozen=True)
@@ -391,6 +397,7 @@ class _ArmLabels:
 def _input_csv(
     path: Path, required: set[str], *, excluded: Optional[str] = None,
     missing_header_help: str = "Rename the corresponding columns or add them to the export.",
+    delimiter: str = ",", quote_hint: str = "Check quoted fields.",
 ) -> tuple[bytes, _CsvHeader, Iterator[tuple[int, dict[str, str]]]]:
     payload = path.read_bytes()
     source_text = payload.decode("utf-8-sig", errors="surrogateescape")
@@ -398,7 +405,7 @@ def _input_csv(
     # Older CSV readers reject NUL before we can name its column. The decoder never emits this surrogate.
     if has_nul:
         source_text = source_text.replace("\x00", "\udc00")
-    source = _csv_records(path, io.StringIO(source_text, newline=""), quote_hint="Check quoted fields.")
+    source = _csv_records(path, io.StringIO(source_text, newline=""), quote_hint=quote_hint, delimiter=delimiter)
     if has_nul:
         source = ((line, [cell.replace("\udc00", "\x00") for cell in row]) for line, row in source)
     header_line, cells = next(source, (1, []))
@@ -417,7 +424,7 @@ def _input_csv(
 
     def rows() -> Iterator[tuple[int, dict[str, str]]]:
         for line, row in source:
-            _check_csv_width(path, line, row, names)
+            _check_csv_width(path, line, row, names, delimiter=delimiter)
             yield line, dict(zip(names, row))
 
     return payload, header, rows()
@@ -490,28 +497,48 @@ def load_assignment_csv(
     return AssignmentRows(np.asarray(unit_ids, dtype=str), np.asarray(assignments, dtype=np.int8)), hashlib.sha256(payload).hexdigest()
 
 
-def _pair_order(value: str, path: Path, line: int) -> int:
+def _pair_order(value: str, path: Path, line: int, column: str = "pair_order") -> int:
     try:
+        if "_" in value:
+            raise ValueError
         order = int(value)
     except ValueError as error:
-        raise _csv_error(path, line, "pair_order", "enter a positive integer") from error
+        raise _csv_error(path, line, column, "enter a positive integer") from error
     if not 1 <= order <= np.iinfo(np.int64).max:
-        raise _csv_error(path, line, "pair_order", "enter a positive integer that fits in a signed 64-bit value")
+        raise _csv_error(path, line, column, "enter a positive integer that fits in a signed 64-bit value")
     return order
 
 
 def load_paired_roster_csv(
     path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+    unit_column: Optional[str] = None, arm_column: Optional[str] = None, order_column: Optional[str] = None,
 ) -> tuple[PairedRosterRows, str]:
     """Read the predeclared unit ID, arm and order fields without any outcomes."""
-    payload, _, rows = _input_csv(path, {"unit_id", "arm", "pair_order"}, excluded="outcome")
+    fields = {}
+    for role, flag, override in (
+        ("unit_id", "--pair-roster-unit-column", unit_column),
+        ("arm", "--pair-roster-arm-column", arm_column),
+        ("pair_order", "--pair-roster-order-column", order_column),
+    ):
+        name = role if override is None else override.strip().casefold()
+        if not name:
+            raise ValueError(f"{flag} must name a nonempty header in the pair roster")
+        fields[role] = name
+    if len(set(fields.values())) != len(fields):
+        raise ValueError("Choose separate unit, arm and order headers in the pair roster")
+    payload, header, rows = _input_csv(
+        path, set(fields.values()), excluded="outcome",
+        missing_header_help="Use --pair-roster-unit-column, --pair-roster-arm-column and "
+        "--pair-roster-order-column to select existing headers.",
+    )
+    columns = {role: header.columns[name] for role, name in fields.items()}
     seen_ids: set[str] = set()
     unit_ids, treatments, pair_orders = [], [], []
     for line, row in rows:
-        unit_id, treatment = _assignment_row(row, path, line, seen_ids, duplicates)
+        unit_id, treatment = _assignment_row(row, path, line, seen_ids, duplicates, columns=columns)
         unit_ids.append(unit_id)
         treatments.append(treatment)
-        pair_orders.append(_pair_order(row["pair_order"], path, line))
+        pair_orders.append(_pair_order(row[fields["pair_order"]], path, line, columns["pair_order"]))
     if not unit_ids:
         raise ValueError("paired roster must include at least one pair")
     roster = PairedRosterRows(
@@ -541,6 +568,7 @@ def load_experiment_csv(
     path: Path, *, duplicates: Optional[dict[str, ValueError]] = None, revenue_column: Optional[str] = None,
     columns: Optional[CsvColumns] = None, used_columns: Optional[dict[str, str]] = None,
     used_labels: Optional[dict[str, str]] = None, allow_pair_order: bool = True,
+    pair_order_column: Optional[str] = None,
 ) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
     roles = ("unit_id", "arm", "outcome")
@@ -563,16 +591,28 @@ def load_experiment_csv(
         if revenue_column in selected_keys:
             raise _csv_error(path, header.line, revenue_column, "map the revenue guardrail to a separate column")
         fields = fields - selected_keys
-    if not allow_pair_order and "pair_order" in fields:
+    pair_key = "pair_order" if "pair_order" in fields else None
+    pair_name = "pair_order"
+    if pair_order_column is not None:
+        pair_key = pair_order_column.strip().casefold()
+        if not pair_key or pair_key not in header.columns:
+            raise _csv_error(path, header.line, pair_order_column, "--pair-order-column must name a header in the export")
+        pair_name = header.columns[pair_key]
+        if pair_key not in fields or pair_key == revenue_column:
+            raise _csv_error(path, header.line, pair_name, "map the pair order to a separate column")
+        fields = fields - {pair_key}
+    if not allow_pair_order and pair_key is not None:
         raise _csv_error(
-            path, header.line, header.columns["pair_order"],
+            path, header.line, header.columns[pair_key],
             "supply --config with a randomized_pairs plan for paired data. Remove this column for independent data.",
         )
     if used_columns is not None:
         used_columns.update(selected if selected is not None else {role: header.columns[role] for role in roles})
         used_columns.update({
-            role: header.columns[role] for role in ("covariate", "segment", "pair_order") if role in fields
+            role: header.columns[role] for role in ("covariate", "segment") if role in fields
         })
+        if pair_key is not None:
+            used_columns["pair_order"] = header.columns[pair_key]
         if revenue_column is not None:
             used_columns["revenue_guardrail"] = header.columns[revenue_column]
     unit_ids: list[str] = []
@@ -613,8 +653,8 @@ def load_experiment_csv(
             if not segment or len(segment) > 100:
                 raise _csv_error(path, line, "segment", "enter a category of 1 to 100 characters")
             segments.append(segment)
-        if "pair_order" in fields:
-            pair_orders.append(_pair_order(row["pair_order"], path, line))
+        if pair_key is not None:
+            pair_orders.append(_pair_order(row[pair_key], path, line, pair_name))
             pair_source_lines.append(line)
     if labels is not None:
         labels.check_control(path, selected["arm"])
@@ -627,9 +667,10 @@ def load_experiment_csv(
             np.asarray(outcomes, dtype=np.int8),
             np.asarray(covariates) if "covariate" in fields else None,
             np.asarray(segments, dtype=str) if "segment" in fields else None,
-            np.asarray(pair_orders, dtype=np.int64) if "pair_order" in fields else None,
-            np.asarray(pair_source_lines, dtype=np.int64) if "pair_order" in fields else None,
+            np.asarray(pair_orders, dtype=np.int64) if pair_key is not None else None,
+            np.asarray(pair_source_lines, dtype=np.int64) if pair_key is not None else None,
             revenue=revenue if revenue_column is not None else None,
+            pair_order_column=pair_name,
         ),
         hashlib.sha256(payload).hexdigest(),
     )
@@ -637,6 +678,7 @@ def load_experiment_csv(
 
 def _paired_indices(
     treatment: np.ndarray, pair_order: Optional[np.ndarray], source_lines: Optional[np.ndarray] = None,
+    *, column: str = "pair_order",
 ) -> tuple[np.ndarray, np.ndarray]:
     if pair_order is None:
         raise ValueError("randomized_pairs requires the CSV pair_order column")
@@ -649,7 +691,7 @@ def _paired_indices(
     treatment_index = treatment_index[np.argsort(pair_order[treatment_index], kind="stable")]
 
     def location(index: int) -> str:
-        return f"CSV line {source_lines[index]}, column 'pair_order'" if source_lines is not None else "pair_order"
+        return f"CSV line {source_lines[index]}, column {column!r}" if source_lines is not None else column
 
     for arm, indices in (("control", control_index), ("treatment", treatment_index)):
         orders = pair_order[indices]
@@ -1234,7 +1276,9 @@ def analyze(
     primary = _descriptive_primary(rows, alpha)
     sequence, segments = None, None
     if paired:
-        c_index, t_index = _paired_indices(rows.treatment, rows.pair_order, rows.pair_source_lines)
+        c_index, t_index = _paired_indices(
+            rows.treatment, rows.pair_order, rows.pair_source_lines, column=rows.pair_order_column,
+        )
         assignment_audit = _paired_roster_audit(rows, paired_roster, len(c_index), assignment_audit)
         srm["scope"] = assignment_audit["scope"]
         if assignment_audit["status"] == "complete" and len(c_index):

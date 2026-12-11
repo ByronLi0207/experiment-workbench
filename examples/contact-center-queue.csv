@@ -1,0 +1,25 @@
+SESSION ID,IVR FLOW,QUEUE TIME,DISPOSITION
+00000001,Priority menu,00:00:47,Completed
+00000002,Standard routing,00:01:14,Completed
+00000003,Standard routing,00:01:32,Completed
+00000004,Priority menu,00:00:55,Completed
+00000005,Priority menu,00:00:38,Completed
+00000006,Priority menu,00:01:33,Caller Disconnected
+00000007,Priority menu,00:00:41,Completed
+00000008,Standard routing,00:01:03,Completed
+00000009,Priority menu,00:01:04,Completed
+00000010,Standard routing,00:02:00,Caller Disconnected
+00000011,Priority menu,00:01:01,Completed
+00000012,Standard routing,00:00:54,Completed
+00000013,Standard routing,00:01:24,Completed
+00000014,Standard routing,00:01:45,Completed
+00000015,Standard routing,00:01:08,Completed
+00000016,Priority menu,00:00:40,Completed
+00000017,Standard routing,00:00:00,Completed
+00000018,Standard routing,00:02:10,Caller Disconnected
+00000019,Priority menu,00:00:00,Completed
+00000020,Priority menu,00:01:16,Completed
+00000021,Priority menu,00:01:09,Completed
+00000022,Standard routing,00:01:41,Completed
+00000023,Priority menu,00:00:53,Completed
+00000024,Standard routing,00:01:19,Completed

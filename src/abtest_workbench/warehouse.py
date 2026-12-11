@@ -32,6 +32,7 @@ class _ColumnMap:
     columns: dict[str, str]
     variants: dict[str, str]
     day_first: bool
+    delimiter: str
 
 
 @dataclass(frozen=True)
@@ -92,13 +93,17 @@ def _text(value: object, location: str) -> str:
 
 
 def _column_map(value: object, location: str, required: set[str], optional: set[str]) -> _ColumnMap:
-    fields = _fields(value, location, required | {"variants"}, optional | {"date_format"})
+    settings = {"date_format", "delimiter"}
+    fields = _fields(value, location, required | {"variants"}, optional | settings)
     day_first = "date_format" in fields
     if day_first and fields["date_format"] != "day-first":
         raise ValueError(f'{location}.date_format: use "day-first" for DD/MM/YYYY dates.')
+    delimiter = fields.get("delimiter", ",")
+    if delimiter not in (",", "|"):
+        raise ValueError(f'{location}.delimiter: use "," or "|" as the field separator.')
     columns = {
         name: _text(column, f"{location}.{name}").casefold()
-        for name, column in fields.items() if name not in {"variants", "date_format"}
+        for name, column in fields.items() if name not in settings and name != "variants"
     }
     if len(set(columns.values())) != len(columns):
         raise ValueError(f"{location}: map each field to a different CSV column.")
@@ -114,7 +119,7 @@ def _column_map(value: object, location: str, required: set[str], optional: set[
         variants[code] = target
     if set(variants.values()) != {"control", "treatment"}:
         raise ValueError(f"{location}.variants: map at least one code to each of control and treatment.")
-    return _ColumnMap(columns, variants, day_first)
+    return _ColumnMap(columns, variants, day_first, delimiter)
 
 
 def _read_export_json(path: Path, kind: str) -> object:
@@ -182,9 +187,14 @@ def _parse_template(value: object, location: str, *, require_revenue: bool = Tru
 
 
 def _scoped_rows(path: Path, mapping: _ColumnMap, scope: dict[str, str]) -> Iterator[tuple[int, dict[str, str]]]:
+    delimiter_help = 'Check the "delimiter" setting against the source separator.'
     _, _, records = _input_csv(
-        path, set(mapping.columns.values()),
-        missing_header_help="Update the column map to match the CSV headers, or add the missing columns to the export.",
+        path, set(mapping.columns.values()), delimiter=mapping.delimiter,
+        missing_header_help=(
+            "Update the column map to match the CSV headers, or add the missing columns to the export. "
+            f"{delimiter_help}"
+        ),
+        quote_hint=f"Check quoted fields. {delimiter_help}",
     )
     for line, raw in records:
         if not any(value.strip() for value in raw.values()):

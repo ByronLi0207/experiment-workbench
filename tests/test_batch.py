@@ -363,6 +363,52 @@ def test_weekly_batch_preserves_day_first_cohort_and_snapshot(tmp_path):
     assert revenue["Overall decision"] == "Rollout criteria met"
 
 
+def test_weekly_batch_reads_pipe_assignments_and_comma_outcomes(tmp_path):
+    example = runpy.run_path(str(EXAMPLE.parent / "weekly-fare-notice.py"))
+    inputs = tmp_path / "exports"
+    example["write_example"](inputs)
+    output, differences = tmp_path / "week", tmp_path / "differences.csv"
+    assert main([
+        "weekly-batch", "--assignments", str(inputs / "assignments.txt"),
+        "--outcomes", str(inputs / "activations.csv"), "--batch", str(inputs / "weekly.json"),
+        "--output", str(output), "--reconciliation-output", str(differences),
+    ]) == 0
+    row, = _rows(output / "weekly.csv")
+    assert row["Metric"] == "7-day fare-cap activation"
+    assert [row["Control units"], row["Treatment units"]] == ["100", "100"]
+    assert [float(row[key]) for key in ("Control", "Treatment", "Change")] == [28, 51, 23]
+    assert row["Assignment check"] == "IDs and arms matched"
+    assert not differences.exists()
+
+
+def test_weekly_batch_repairs_a_missing_id_from_pipe_assignments(tmp_path):
+    example = runpy.run_path(str(EXAMPLE.parent / "weekly-fare-notice.py"))
+    inputs = tmp_path / "exports"
+    example["write_example"](inputs)
+    assignments = inputs / "assignments.txt"
+    assignments.write_text(
+        assignments.read_text(encoding="utf-8").replace('"000001"', '"000001|été"'), encoding="utf-8-sig",
+    )
+    outcomes = inputs / "activations.csv"
+    with outcomes.open(encoding="utf-8", newline="") as handle:
+        header, *observed = csv.reader(handle)
+    with outcomes.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(row for row in observed if row[0] != "000001")
+    output, differences = tmp_path / "week", tmp_path / "differences.csv"
+    assert main([
+        "weekly-batch", "--assignments", str(assignments), "--outcomes", str(outcomes),
+        "--batch", str(inputs / "weekly.json"), "--output", str(output), "--reconciliation-output", str(differences),
+    ]) == 0
+    row, = _rows(output / "weekly.csv")
+    assert row["Overall decision"] == "Hold for incomplete outcomes"
+    repair, = _rows(differences)
+    assert repair == {
+        "experiment_id": "fare-cap-notice", "unit_id": "000001|été", "issue": "missing_outcome", "assigned_arm": "control",
+    }
+
+
 def test_bad_second_export_row_leaves_no_partial_batch(tmp_path, capsys):
     inputs = tmp_path / "inputs"
     shutil.copytree(EXAMPLE, inputs)
