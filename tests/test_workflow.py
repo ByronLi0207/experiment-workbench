@@ -61,6 +61,31 @@ def test_binary_planning_config_runs_directly_in_analysis(tmp_path):
     assert result["decision"]["status"] == "Fixed-horizon decision unavailable"
 
 
+def test_analyze_without_config_reports_exploratory_inference(tmp_path, capsys):
+    data = export(tmp_path, [
+        (f"{arm}{index}", arm, int(index < events))
+        for arm, events in (("control", 20), ("treatment", 45))
+        for index in range(100)
+    ])
+    output = tmp_path / "exploratory"
+    assert main(["analyze", "--input", str(data), "--output", str(output)]) == 0
+    result = results_at(output)
+    assert result["alpha"] == 0.05
+    assert result["config"] is None and result["planning"] is None
+    assert result["srm"]["applicable"] is False
+    assert result["decision"]["status"] == "No pre-registered plan"
+    assert result["primary"]["inference_status"] == "exploratory"
+    assert result["primary"]["effect"] == pytest.approx(0.25)
+    assert result["primary"]["p_value"] < 0.05
+    assert "No pre-registered plan" in capsys.readouterr().out
+    html = (output / "index.html").read_text(encoding="utf-8")
+    pdf = " ".join(page.extract_text() for page in PdfReader(output / "executive-summary.pdf").pages)
+    for report in (html, pdf):
+        assert "No pre-registered plan" in report
+        assert "Exploratory" in report
+        assert "Plan details" not in report
+
+
 @pytest.mark.parametrize("details", [(), ("--details",)], ids=["plain-text", "json"])
 def test_planning_summary_explains_how_to_save_config(tmp_path, capsys, details):
     assert main(["plan", "--baseline", "0.10", "--lift", "0.02", *details]) == 0

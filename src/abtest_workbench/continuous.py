@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
+from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -15,8 +16,9 @@ import numpy as np
 from scipy import stats
 
 from .analysis import (
-    AssignmentRows, _assignment_diagnostics, _assignment_hold, _assignment_row, _check_csv_width,
-    _csv_error, _csv_records, load_assignment_csv, write_reconciliation,
+    AssignmentRows, CsvColumns, _ArmLabels, _assignment_diagnostics, _assignment_hold, _assignment_row,
+    _check_csv_width, _csv_error, _csv_header, _csv_records, _select_csv_columns, load_assignment_csv,
+    write_reconciliation,
 )
 
 _NUMBER = re.compile(
@@ -28,19 +30,26 @@ _SWAP_SEPARATORS = str.maketrans(".,", ",.")
 
 def _metric_value(
     text: str, path: Path, line: int, column: str, number_format: Optional[str], *,
-    suggest_number_format: bool = True,
+    suggest_number_format: bool = True, allow_percentage: bool = True,
 ) -> float | Fraction:
     if not text:
         raise _csv_error(
             path, line, column, "missing metric value. Restore the value from the source export."
         )
     normalized = text.translate(_SWAP_SEPARATORS) if number_format == "decimal-comma" else text
+    currency = normalized.startswith(("$", "+$", "-$"))
+    percentage = allow_percentage and not currency and normalized.endswith("%")
+    if currency:
+        normalized = normalized.replace("$", "", 1)
+    elif percentage:
+        normalized = normalized[:-1].rstrip()
     if _NUMBER.fullmatch(normalized):
         normalized = normalized.replace(",", "")
         value = float(normalized)
         if math.isfinite(value):
             # Keep the source digits where floats cannot distinguish consecutive integers.
-            return Fraction(Decimal(normalized)) if abs(value) >= 2**53 else value
+            number = Fraction(Decimal(normalized)) if abs(value) >= 2**53 else value
+            return number / 100 if percentage else number
     message = (
         "expected a finite number. For thousands separators, use 1 to 3 digits with "
         "no leading zero in the first group and exactly three digits in each later group. "
@@ -53,39 +62,47 @@ def _metric_value(
 
 def _load_arms(
     path: Path, metric: str, *, number_format: Optional[str], track_assignments: bool,
-    duplicates: Optional[dict[str, ValueError]],
+    duplicates: Optional[dict[str, ValueError]], options: Optional[CsvColumns],
+    used_columns: dict[str, str], labels: Optional[_ArmLabels],
 ) -> tuple[list[float | Fraction], list[float | Fraction], Optional[AssignmentRows]]:
     by_arm: tuple[list[float | Fraction], list[float | Fraction]] = ([], [])
     seen: set[str] = set()
     unit_ids, treatments = [], []
     with path.open(encoding="utf-8-sig", newline="") as handle:
         rows = _csv_records(path, handle, quote_hint="Check delimiters and closing quotes.")
-        header_line, header = next(rows, (1, []))
-        names = [name.strip().casefold() for name in header]
-        columns = {}
-        for index, name in enumerate(names):
-            if not name:
-                raise _csv_error(path, header_line, str(index + 1), "name the column or remove it")
-            if name in columns:
-                raise _csv_error(path, header_line, name, "duplicate header. Give each column a unique name.")
-            columns[name] = index
-        for name in ("unit_id", "arm"):
-            if name not in columns:
-                raise _csv_error(path, header_line, name, "required header is missing. Add the column to the export.")
-        if metric not in columns:
-            raise _csv_error(
-                path, header_line, metric,
-                "required metric header is missing. Use --metric-column to select a numeric column in the export.",
-            )
+        header_line, cells = next(rows, (1, []))
+        header = _csv_header(path, header_line, cells, allow_blank=False)
+        names = list(header.columns)
+        indexes = {name: index for index, name in enumerate(names)}
+        if options is None:
+            for name in ("unit_id", "arm"):
+                if name not in indexes:
+                    raise _csv_error(path, header_line, name, "required header is missing. Add the column to the export.")
+            if metric not in indexes:
+                raise _csv_error(
+                    path, header_line, metric,
+                    "required metric header is missing. Use --metric-column to select a numeric column in the export.",
+                )
+            selected = None
+            assignment_names = ("unit_id", "arm")
+        else:
+            selected = _select_csv_columns(path, header, options, numeric_outcome=True)
+            used_columns.update(selected)
+            metric = selected["outcome"]
+            assignment_names = (selected["unit_id"].casefold(), selected["arm"].casefold())
+        assignment_indexes = [indexes[name] for name in assignment_names]
+        metric_index = indexes[metric.casefold()]
 
         for line, row in rows:
             _check_csv_width(path, line, row, names)
-            assignment = {name: row[columns[name]] for name in ("unit_id", "arm")}
-            unit_id, arm = _assignment_row(assignment, path, line, seen, duplicates)
-            by_arm[arm].append(_metric_value(row[columns[metric]].strip(), path, line, metric, number_format))
+            assignment = {name: row[index] for name, index in zip(assignment_names, assignment_indexes)}
+            unit_id, arm = _assignment_row(assignment, path, line, seen, duplicates, columns=selected, labels=labels)
+            by_arm[arm].append(_metric_value(row[metric_index].strip(), path, line, metric, number_format))
             if track_assignments:
                 unit_ids.append(unit_id)
                 treatments.append(arm)
+        if labels is not None:
+            labels.check_control(path, selected["arm"])
     observed = None
     if track_assignments:
         observed = AssignmentRows(np.asarray(unit_ids, dtype=str), np.asarray(treatments, dtype=np.int8))
@@ -116,14 +133,20 @@ def _standard_error(values: list[float | Fraction]) -> float:
 
 
 def analyze_continuous(
-    path: Path, metric_column: str = "outcome", alpha: float = .05, *,
+    path: Path, metric_column: Optional[str] = None, alpha: float = .05, *,
     assignments: Optional[Path] = None, treatment_share: float = .5,
     reconciliation_output: Optional[Path] = None, number_format: Optional[str] = None,
+    columns: Optional[CsvColumns] = None,
 ) -> dict:
     """Return the absolute difference in means and two-sided Welch inference."""
-    metric = metric_column.strip().casefold()
-    if not metric or metric in {"unit_id", "arm"}:
-        raise ValueError("metric column must be distinct from unit_id and arm and cannot be blank")
+    metric = "outcome" if metric_column is None else metric_column.strip().casefold()
+    if columns is None:
+        if not metric or metric in {"unit_id", "arm"}:
+            raise ValueError("metric column must be distinct from unit_id and arm and cannot be blank")
+    elif metric_column is not None:
+        if columns.outcome_column is not None:
+            raise ValueError("supply a single outcome column")
+        columns = replace(columns, outcome_column=metric_column)
     if number_format not in {None, "decimal-point", "decimal-comma"}:
         raise ValueError("number-format must be decimal-point or decimal-comma")
     if not 0 < alpha < 1:
@@ -136,10 +159,18 @@ def analyze_continuous(
     if tail == 0:
         raise ValueError("alpha is too small for a two-sided Welch test. Use a larger alpha.")
     outcome_duplicates = {} if reconciliation_output is not None else None
+    input_columns: dict[str, str] = {}
+    labels = None
+    if columns is not None:
+        labels = _ArmLabels("control" if columns.control_label is None else columns.control_label)
     control, treatment, observed = _load_arms(
         path, metric, number_format=number_format, track_assignments=assignments is not None,
-        duplicates=outcome_duplicates,
+        duplicates=outcome_duplicates, options=columns, used_columns=input_columns, labels=labels,
     )
+    input_fields = {}
+    if columns is not None:
+        metric = input_columns["outcome"].casefold()
+        input_fields = {"input_columns": input_columns, "input_labels": labels.source}
     n_control, n_treatment = len(control), len(treatment)
     audit_fields = {}
     if assignments is not None:
@@ -160,9 +191,9 @@ def analyze_continuous(
             return {
                 "metric_column": metric, "n_control": n_control, "n_treatment": n_treatment, "alpha": alpha,
                 "effect": None, "ci_lower": None, "ci_upper": None, "p_value": None,
-                "decision": hold, **audit_fields,
+                "decision": hold, **audit_fields, **input_fields,
             }
-    return {**_welch_result(control, treatment, metric, alpha), **audit_fields}
+    return {**_welch_result(control, treatment, metric, alpha), **audit_fields, **input_fields}
 
 
 def _welch_result(

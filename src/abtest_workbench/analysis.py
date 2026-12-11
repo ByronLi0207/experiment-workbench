@@ -10,7 +10,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, TextIO
@@ -33,7 +33,19 @@ from .statistics import (
 OUTCOME_DISCLOSURE_MINIMUM = 5
 MIN_PLANNED_TOTAL = 4
 FIXED_HORIZON_UNAVAILABLE = "Fixed-horizon decision unavailable"
+NO_PREREGISTERED_PLAN = "No pre-registered plan"
 _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
+_BINARY_EXPORT_VALUES = {
+    "0": 0, "false": 0, "no": 0, "fail": 0, "0%": 0,
+    "1": 1, "true": 1, "yes": 1, "pass": 1, "100%": 1,
+}
+
+
+def input_columns_note(columns: dict[str, str]) -> str:
+    if not any(columns.get(role, role).casefold() != role for role in ("unit_id", "arm", "outcome")):
+        return ""
+    selected = ", ".join(f"{role}={header!r}" for role, header in columns.items())
+    return f"CSV columns used: {selected}."
 
 
 @dataclass(frozen=True)
@@ -208,10 +220,123 @@ def _check_csv_width(path: Path, line: int, row: list[str], names: list[str]) ->
         raise _csv_error(path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes.")
 
 
+@dataclass(frozen=True)
+class CsvColumns:
+    """Optional overrides for a standalone outcome export."""
+
+    unit_column: Optional[str] = None
+    arm_column: Optional[str] = None
+    outcome_column: Optional[str] = None
+    control_label: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _CsvHeader:
+    line: int
+    columns: dict[str, str]
+
+
+def _csv_header(path: Path, line: int, header: list[str], *, allow_blank: bool = True) -> _CsvHeader:
+    columns = {}
+    for index, original in enumerate(header, start=1):
+        name = original.strip().casefold()
+        if not name and not allow_blank:
+            raise _csv_error(path, line, str(index), "name the column or remove it")
+        if name in columns:
+            raise _csv_error(path, line, name or str(index), "duplicate header. Give each column a unique name.")
+        columns[name] = original.strip()
+    return _CsvHeader(line, columns)
+
+
+def _select_csv_columns(
+    path: Path, header: _CsvHeader, options: CsvColumns, *, numeric_outcome: bool = False,
+) -> dict[str, str]:
+    roles = (
+        ("unit_id", "--unit-column", options.unit_column, {"unitid", "userid"}),
+        ("arm", "--arm-column", options.arm_column, {"arm", "variant"}),
+        ("outcome", "--outcome-column", options.outcome_column,
+         {"outcome"} if numeric_outcome else {"outcome", "converted", "conversion", "isconverted"}),
+    )
+    selected = {}
+    missing = []
+    columns = header.columns
+    for role, flag, override, aliases in roles:
+        name = role if override is None else override.strip().casefold()
+        if name and name in columns:
+            selected[role] = columns[name]
+            continue
+        if override is not None:
+            raise _csv_error(path, header.line, override, f"{flag} must name a header in the export")
+        matches = [original for name, original in columns.items() if re.sub(r"[\s_-]+", "", name) in aliases]
+        if len(matches) == 1:
+            selected[role] = matches[0]
+        elif matches:
+            names = ", ".join(repr(match) for match in matches)
+            raise ValueError(f"{path.name}: CSV line {header.line}: Ambiguous headers for {role} ({names}). Use {flag}.")
+        elif numeric_outcome:
+            advice = (
+                "required metric header is missing. Use --metric-column or --outcome-column to select a numeric column."
+                if role == "outcome" else f"required header is missing. Use {flag} or add the column to the export."
+            )
+            raise _csv_error(path, header.line, role, advice)
+        else:
+            missing.append(role)
+    if missing:
+        found = ", ".join(repr(name) for name in columns.values() if name) or "none"
+        raise ValueError(
+            f"{path.name}: CSV line {header.line}: Missing required headers ({', '.join(sorted(missing))}). "
+            "Rename the corresponding columns or use --unit-column, --arm-column and --outcome-column. "
+            f"Found headers: {found}."
+        )
+    if len(set(selected.values())) != len(selected):
+        raise ValueError(f"{path.name}: CSV line {header.line}: Map each field to a different CSV column.")
+    return selected
+
+
+@dataclass
+class _ArmLabels:
+    control: str
+    source: dict[str, str] = field(default_factory=dict, init=False)
+    first_treatment_line: Optional[int] = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        self.control = self.control.strip().casefold()
+        if not self.control or not self.control.isprintable():
+            raise ValueError("--control-label must be a nonempty label on one line")
+
+    def classify(self, label: str, path: Path, line: int, column: str) -> int:
+        if not label or not label.isprintable():
+            raise _csv_error(path, line, column, "restore the nonempty arm label from the source export")
+        name = label.casefold()
+        if name == self.control:
+            self.source.setdefault("control", label)
+            return 0
+        if self.first_treatment_line is None:
+            self.first_treatment_line = line
+            self.source["treatment"] = label
+        elif self.source["treatment"].casefold() != name:
+            raise _csv_error(
+                path, line, column,
+                "more than one non-control arm. Check --control-label and select a two-arm export.",
+            )
+        return 1
+
+    def check_control(self, path: Path, column: str) -> None:
+        line = self.first_treatment_line
+        if line is None or "control" in self.source:
+            return
+        if self.control == "control" and self.source["treatment"].casefold() == "treatment":
+            return
+        raise _csv_error(
+            path, line, column,
+            "no matching control label. Use --control-label to identify the control arm in the export.",
+        )
+
+
 def _input_csv(
     path: Path, required: set[str], *, excluded: Optional[str] = None,
     missing_header_help: str = "Rename the corresponding columns or add them to the export.",
-) -> tuple[bytes, set[str], Iterator[tuple[int, dict[str, str]]]]:
+) -> tuple[bytes, _CsvHeader, Iterator[tuple[int, dict[str, str]]]]:
     payload = path.read_bytes()
     source_text = payload.decode("utf-8-sig")
     has_nul = "\x00" in source_text
@@ -221,22 +346,18 @@ def _input_csv(
     source = _csv_records(path, io.StringIO(source_text, newline=""), quote_hint="Check quoted fields.")
     if has_nul:
         source = ((line, [cell.replace("\udc00", "\x00") for cell in row]) for line, row in source)
-    header_line, header = next(source, (1, []))
-    names = [name.strip().casefold() for name in header]
-    fields: set[str] = set()
-    for index, name in enumerate(names, start=1):
-        if name in fields:
-            raise _csv_error(path, header_line, name or str(index), "duplicate header. Give each column a unique name.")
-        fields.add(name)
-    missing = required - fields
+    header_line, cells = next(source, (1, []))
+    header = _csv_header(path, header_line, cells)
+    names = list(header.columns)
+    missing = required - header.columns.keys()
     if missing:
         missing_names = ", ".join(sorted(missing))
-        found_names = ", ".join(repr(name.strip()) for name in header if name.strip()) or "none"
+        found_names = ", ".join(repr(name) for name in header.columns.values() if name) or "none"
         raise ValueError(
             f"{path.name}: CSV line {header_line}: Missing required headers ({missing_names}). "
             f"{missing_header_help} Found headers: {found_names}."
         )
-    if excluded is not None and excluded in fields:
+    if excluded is not None and excluded in header.columns:
         raise _csv_error(path, header_line, excluded, f"paired roster must exclude the {excluded} column")
 
     def rows() -> Iterator[tuple[int, dict[str, str]]]:
@@ -244,27 +365,34 @@ def _input_csv(
             _check_csv_width(path, line, row, names)
             yield line, dict(zip(names, row))
 
-    return payload, fields, rows()
+    return payload, header, rows()
 
 
 def _assignment_row(
     row: dict, path: Path, line: int, seen_ids: set[str],
-    duplicates: Optional[dict[str, ValueError]] = None,
+    duplicates: Optional[dict[str, ValueError]] = None, *, columns: Optional[dict[str, str]] = None,
+    labels: Optional[_ArmLabels] = None,
 ) -> tuple[str, int]:
-    unit_id, arm = row["unit_id"].strip(), row["arm"].strip().casefold()
+    unit_column, arm_column = ("unit_id", "arm") if columns is None else (columns["unit_id"], columns["arm"])
+    unit_id, arm = row[unit_column.casefold()].strip(), row[arm_column.casefold()].strip()
     if not unit_id:
-        raise _csv_error(path, line, "unit_id", "enter the randomized unit's ID")
+        raise _csv_error(path, line, unit_column, "enter the randomized unit's ID")
     if "\x00" in unit_id:
-        raise _csv_error(path, line, "unit_id", "NUL byte in ID. Restore the ID from the source export.")
+        raise _csv_error(path, line, unit_column, "NUL byte in ID. Restore the ID from the source export.")
     if unit_id in seen_ids:
-        error = _csv_error(path, line, "unit_id", "duplicate unit_id. Keep one row per randomized unit.")
+        error = _csv_error(path, line, unit_column, "duplicate unit_id. Keep one row per randomized unit.")
         if duplicates is None:
             raise error
         duplicates.setdefault(unit_id, error)
-    if arm not in ("control", "treatment"):
-        raise _csv_error(path, line, "arm", "enter control or treatment")
+    if labels is not None:
+        assigned = labels.classify(arm, path, line, arm_column)
+    else:
+        arm = arm.casefold()
+        if arm not in ("control", "treatment"):
+            raise _csv_error(path, line, arm_column, "enter control or treatment")
+        assigned = int(arm == "treatment")
     seen_ids.add(unit_id)
-    return unit_id, int(arm == "treatment")
+    return unit_id, assigned
 
 
 def load_assignment_csv(
@@ -332,15 +460,37 @@ def _covariate_value(text: str, path: Path, line: int) -> float:
 
 def load_experiment_csv(
     path: Path, *, duplicates: Optional[dict[str, ValueError]] = None, revenue_column: Optional[str] = None,
+    columns: Optional[CsvColumns] = None, used_columns: Optional[dict[str, str]] = None,
+    used_labels: Optional[dict[str, str]] = None,
 ) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
-    required = {"unit_id", "arm", "outcome"}
+    roles = ("unit_id", "arm", "outcome")
+    required = set(roles) if columns is None else set()
     if revenue_column is not None:
         from .continuous import _metric_value
 
         revenue_column = revenue_column.strip().casefold()
         required.add(revenue_column)
-    payload, fields, rows = _input_csv(path, required)
+    payload, header, rows = _input_csv(path, required)
+    selected = None if columns is None else _select_csv_columns(path, header, columns)
+    labels = None
+    if columns is not None:
+        labels = _ArmLabels("control" if columns.control_label is None else columns.control_label)
+    outcome_column = "outcome" if selected is None else selected["outcome"]
+    outcome_key = outcome_column.casefold()
+    fields = header.columns.keys()
+    if selected is not None:
+        selected_keys = {name.casefold() for name in selected.values()}
+        if revenue_column in selected_keys:
+            raise _csv_error(path, header.line, revenue_column, "map the revenue guardrail to a separate column")
+        fields = fields - selected_keys
+    if used_columns is not None:
+        used_columns.update(selected if selected is not None else {role: header.columns[role] for role in roles})
+        used_columns.update({
+            role: header.columns[role] for role in ("covariate", "segment", "pair_order") if role in fields
+        })
+        if revenue_column is not None:
+            used_columns["revenue_guardrail"] = header.columns[revenue_column]
     unit_ids: list[str] = []
     seen_ids: set[str] = set()
     assignments: list[int] = []
@@ -351,16 +501,26 @@ def load_experiment_csv(
     pair_source_lines: list[int] = []
     revenue: list[float | Fraction] = []
     for line, row in rows:
-        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates)
-        outcome = row["outcome"].strip()
-        if outcome not in ("0", "1"):
-            raise _csv_error(path, line, "outcome", "enter 0 or 1")
+        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates, columns=selected, labels=labels)
+        outcome = row[outcome_key].strip().casefold()
+        if columns is None:
+            if outcome not in ("0", "1"):
+                raise _csv_error(path, line, outcome_column, "enter 0 or 1")
+            converted = int(outcome)
+        else:
+            try:
+                converted = _BINARY_EXPORT_VALUES[outcome]
+            except KeyError:
+                raise _csv_error(
+                    path, line, outcome_column, "enter 0 or 1, TRUE/FALSE, yes/no, pass/fail, or 0%/100%",
+                ) from None
         unit_ids.append(unit_id)
         assignments.append(arm)
-        outcomes.append(int(outcome))
+        outcomes.append(converted)
         if revenue_column is not None:
             revenue.append(_metric_value(
-                row[revenue_column].strip(), path, line, revenue_column, None, suggest_number_format=False,
+                row[revenue_column].strip(), path, line, revenue_column, None,
+                suggest_number_format=False, allow_percentage=False,
             ))
         if "covariate" in fields:
             covariates.append(_covariate_value(row["covariate"], path, line))
@@ -372,6 +532,10 @@ def load_experiment_csv(
         if "pair_order" in fields:
             pair_orders.append(_pair_order(row["pair_order"], path, line))
             pair_source_lines.append(line)
+    if labels is not None:
+        labels.check_control(path, selected["arm"])
+        if used_labels is not None:
+            used_labels.update(labels.source)
     return (
         ExperimentRows(
             np.asarray(unit_ids, dtype=str),
@@ -603,7 +767,7 @@ def _pilot_mask(unit_ids: np.ndarray, share: float) -> np.ndarray:
 
 def _assignment_diagnostics(
     rows: ExperimentRows | AssignmentRows, assignments: Optional[AssignmentRows],
-    *, treatment_share: float, srm_alpha: float = .01, archival: bool = False, paired: bool = False,
+    *, treatment_share: Optional[float], srm_alpha: float = .01, archival: bool = False, paired: bool = False,
 ) -> tuple[dict, dict]:
     scope = "archival_contrast" if archival else "outcome_export"
     audit = {
@@ -641,12 +805,13 @@ def _assignment_diagnostics(
             "assigned_total": len(comparison.assigned),
             **comparison.counts(),
         }
-    if assignment.size:
+    if assignment.size and treatment_share is not None:
         srm = srm_test(assignment, treatment_share=treatment_share, alpha=srm_alpha)
         return audit, {**srm, "applicable": True, "scope": scope}
     return audit, {
-        "scope": scope, "applicable": False, "flagged": False, "n_control": 0,
-        "n_treatment": 0, "expected_control": None, "expected_treatment": None, "p_value": None,
+        "scope": scope, "applicable": False, "flagged": False,
+        "n_control": int((assignment == 0).sum()), "n_treatment": int((assignment == 1).sum()),
+        "expected_control": None, "expected_treatment": None, "p_value": None,
     }
 
 
@@ -716,7 +881,9 @@ def _assignment_hold(srm: dict, audit: dict) -> Optional[dict]:
     return None
 
 
-def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dict, archival: bool) -> Optional[dict]:
+def _independent_hold(
+    config: Optional[ReportConfig], primary: dict, srm: dict, audit: dict, archival: bool,
+) -> Optional[dict]:
     assignment_hold = _assignment_hold(srm, audit)
     if assignment_hold is not None:
         return assignment_hold
@@ -727,8 +894,8 @@ def _independent_hold(config: ReportConfig, primary: dict, srm: dict, audit: dic
             "tone": "hold",
         }
     observed_total = primary["n_control"] + primary["n_treatment"]
-    planned_total = config.planned_total
-    if not archival and planned_total != observed_total:
+    if config is not None and not archival and config.planned_total != observed_total:
+        planned_total = config.planned_total
         detail = "Interpret fixed-sample inference at the predeclared total. The export and plan must agree."
         if planned_total is not None:
             detail = (
@@ -869,8 +1036,8 @@ def _paired_summary(control: np.ndarray, treatment: np.ndarray, alpha: float, in
     return {**sequential_test(control, treatment, alpha, include_trace=internal_trace), "outcomes_suppressed": False}
 
 
-def _cuped_result(rows: ExperimentRows, config: ReportConfig, held: bool) -> tuple[Optional[dict], dict]:
-    if config.pilot_share is None:
+def _cuped_result(rows: ExperimentRows, config: Optional[ReportConfig], held: bool) -> tuple[Optional[dict], dict]:
+    if config is None or config.pilot_share is None:
         return None, {"status": "not_requested", "detail": "CUPED was omitted from this analysis plan."}
     if held:
         return None, {"status": "withheld", "detail": "CUPED inference is withheld during an analysis hold."}
@@ -943,7 +1110,7 @@ def _segment_result(rows: ExperimentRows, config: ReportConfig) -> dict:
 
 def analyze(
     rows: ExperimentRows,
-    config: ReportConfig,
+    config: Optional[ReportConfig],
     *,
     provenance: dict,
     control_label: str = "Control",
@@ -953,13 +1120,15 @@ def analyze(
     paired_roster: Optional[PairedRosterRows] = None,
     include_pair_trace: bool = False,
 ) -> dict:
-    """Apply the design and release shareable aggregates unless a private trace is requested."""
-    if config.revenue_guardrail is not None:
+    """Apply the planned design, or report exploratory evidence when no plan is supplied."""
+    alpha = 0.05 if config is None else config.alpha
+    has_guardrail = config is not None and config.revenue_guardrail is not None
+    if has_guardrail:
         if assignments is None or archival:
             raise ValueError("revenue_guardrail requires --assignments for a current independent experiment")
         if rows.revenue is None or len(rows.revenue) != len(rows.outcome):
             raise ValueError("revenue_guardrail requires one revenue value in each outcome row")
-    paired = config.design == "randomized_pairs"
+    paired = config is not None and config.design == "randomized_pairs"
     if paired:
         if archival:
             raise ValueError("randomized_pairs requires prospectively ordered live pairs")
@@ -971,69 +1140,77 @@ def analyze(
         raise ValueError("pair_order requires the randomized_pairs design")
     elif paired_roster is not None or include_pair_trace:
         raise ValueError("paired_roster and include_pair_trace require the randomized_pairs design")
-    elif config.segment_reference is not None and rows.segment is None:
+    elif config is not None and config.segment_reference is not None and rows.segment is None:
         raise ValueError("segment_reference requires a segment column")
 
     assignment_audit, srm = _assignment_diagnostics(
-        rows, assignments, treatment_share=config.treatment_share, srm_alpha=config.srm_alpha,
-        archival=archival, paired=paired,
+        rows, assignments, treatment_share=None if config is None else config.treatment_share,
+        srm_alpha=.01 if config is None else config.srm_alpha, archival=archival, paired=paired,
     )
-    primary = _descriptive_primary(rows, config.alpha)
+    primary = _descriptive_primary(rows, alpha)
     sequence, segments = None, None
     if paired:
         c_index, t_index = _paired_indices(rows.treatment, rows.pair_order, rows.pair_source_lines)
         assignment_audit = _paired_roster_audit(rows, paired_roster, len(c_index), assignment_audit)
         srm["scope"] = assignment_audit["scope"]
         if assignment_audit["status"] == "complete" and len(c_index):
-            sequence = _paired_summary(rows.outcome[c_index], rows.outcome[t_index], config.alpha, include_pair_trace)
+            sequence = _paired_summary(rows.outcome[c_index], rows.outcome[t_index], alpha, include_pair_trace)
         if assignment_audit["status"] == "inconsistent":
             primary["effect"] = None
         decision = _paired_decision(sequence, assignment_audit)
     else:
         decision = _independent_hold(config, primary, srm, assignment_audit, archival)
         if decision is None:
-            primary = fixed_effect(rows.outcome, rows.treatment, alpha=config.alpha)
-            primary["inference_status"] = "available"
-            decision = _independent_decision(config, primary, archival)
-            if rows.segment is not None:
-                segments = _segment_result(rows, config)
+            primary = fixed_effect(rows.outcome, rows.treatment, alpha=alpha)
+            if config is None:
+                primary["inference_status"] = "exploratory"
+                decision = {
+                    "status": NO_PREREGISTERED_PLAN,
+                    "detail": f"Exploratory estimates use alpha {alpha:g}. Supply a pre-registered plan for a fixed-horizon decision.",
+                    "tone": "neutral",
+                }
+            else:
+                primary["inference_status"] = "available"
+                decision = _independent_decision(config, primary, archival)
+                if rows.segment is not None:
+                    segments = _segment_result(rows, config)
         else:
             primary["inference_status"] = "withheld"
             if assignment_audit["status"] == "inconsistent":
                 primary["effect"] = None
     cuped, cuped_status = _cuped_result(rows, config, decision["tone"] == "hold")
     _release_primary(primary, bool(sequence is not None and sequence["trace_included"]))
-    public_config = asdict(config)
+    public_config = asdict(config) if config is not None else None
     optional_results = {}
-    if config.revenue_guardrail is None:
-        public_config.pop("revenue_guardrail")
-    else:
-        primary["interval_method"] = "Newcombe"
-        optional_results["revenue_guardrail"], decision = _revenue_readout(rows, config, primary, decision)
-    if config.batch_note is None:
-        public_config.pop("batch_note")
-    if segments is None or segments["reference"] is None:
-        public_config["segment_reference"] = None
+    planning = None
+    if config is not None:
+        if has_guardrail:
+            primary["interval_method"] = "Newcombe"
+            optional_results["revenue_guardrail"], decision = _revenue_readout(rows, config, primary, decision)
+        else:
+            public_config.pop("revenue_guardrail")
+        if config.batch_note is None:
+            public_config.pop("batch_note")
+        if segments is None or segments["reference"] is None:
+            public_config["segment_reference"] = None
+        planning = plan_sample_size(
+            config.baseline_rate, config.absolute_lift, target_power=config.target_power,
+            alpha=alpha, treatment_share=config.treatment_share,
+        )
     return {
         "schema_version": 3,
         "software_version": __version__,
-        "experiment": config.experiment,
-        "metric": config.metric,
+        "experiment": "Exploratory analysis" if config is None else config.experiment,
+        "metric": "Binary outcome" if config is None else config.metric,
         "control_label": control_label,
         "treatment_label": treatment_label,
-        "design": config.design,
+        "design": "independent" if config is None else config.design,
         "archival": archival,
         "config": public_config,
-        "planned_total": config.planned_total,
-        "alpha": config.alpha,
+        "planned_total": None if config is None else config.planned_total,
+        "alpha": alpha,
         "provenance": provenance,
-        "planning": plan_sample_size(
-            config.baseline_rate,
-            config.absolute_lift,
-            target_power=config.target_power,
-            alpha=config.alpha,
-            treatment_share=config.treatment_share,
-        ),
+        "planning": planning,
         "decision": decision,
         "primary": primary,
         "srm": srm,

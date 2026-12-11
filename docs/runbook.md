@@ -83,6 +83,25 @@ abtest-workbench analyze \
   --assignments private/assignments.csv --output private/checkout-report
 ```
 
+For an ad-hoc readout, omit `--config`. The report says “No pre-registered plan” and labels the two-sided 0.05-alpha estimates as exploratory. Use a pre-registered plan for a fixed-horizon decision and allocation check.
+
+Both analysis commands take `--unit-column`, `--arm-column`, `--outcome-column`, and `--control-label` for the outcome export. Without a column flag, exact default headers take priority over aliases such as `User ID`, `Variant`, and, for binary outcomes, `Converted`. If several aliases match, use the column flag to choose one. With two arms, the other label is treatment. Keep separate assignment ledgers and pair rosters in the documented format.
+
+This platform export has `user_id,variant,converted,revenue`, with `Control` and `Variant A` as its arm labels.
+
+```sh
+abtest-workbench analyze --input private/platform-export.csv \
+  --unit-column user_id --arm-column variant --outcome-column converted \
+  --control-label Control --output private/platform-conversion
+```
+
+```text
+Full assignment cohort unverified. No pre-registered plan: +1.50 pp observed lift
+Exploratory estimates use alpha 0.05. Supply a pre-registered plan for a fixed-horizon decision.
+CSV columns used: unit_id='user_id', arm='variant', outcome='converted'.
+Open private/platform-conversion/index.html to review the result and assignment checks.
+```
+
 For an independent test, `--assignments` takes the original list of all assigned
 units. Give each unit's ID (`unit_id`) and group (`arm`) in the CSV. The report
 calls this list the assignment ledger.
@@ -99,8 +118,8 @@ file and the report marks the full list as unverified.
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
 | `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
-| `arm` | Always | `control` or `treatment`. |
-| `outcome` | Always | Literal `0` or `1`. |
+| `arm` | Always | `control` or a label chosen with `--control-label`, and at most one treatment label. |
+| `outcome` | Always | `0`/`1`, `FALSE`/`TRUE`, `no`/`yes`, `fail`/`pass`, or `0%`/`100%`. |
 | `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
 | `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
 | `pair_order` | `randomized_pairs` design | Pair number set before looking at outcomes. Each pair has one row per arm, and completed pairs start at 1 with no gaps. |
@@ -128,7 +147,7 @@ predeclared pair numbers.
 
 ## Review conversion and revenue together
 
-Run `abtest-workbench analyze --help` to list the options. The help shows `--input INPUT`, `--config CONFIG` and `--output OUTPUT` as required.
+Run `abtest-workbench analyze --help` to list the options. Supply `--config` and `--assignments` for a fixed-horizon review with a revenue guardrail.
 
 Run one fixed-horizon review with the [synthetic checkout inputs](../examples/checkout-plan.json). Both CSVs contain 278 assigned shoppers.
 
@@ -362,7 +381,7 @@ abtest-workbench analyze --input examples/paired.csv \
 
 ## Plan and analyze an average
 
-Run `abtest-workbench analyze-continuous --help` to list the options, including `--metric-column METRIC_COLUMN` and `--number-format`.
+Run `abtest-workbench analyze-continuous --help` to list the options, including `--outcome-column` (also `--metric-column`) and `--number-format`.
 
 Use one row per randomized unit at the planned end of an independent two-arm test. Include zero revenue for users who spent nothing. Supply `--assignments` to check the arm split and outcome coverage before computing the Welch interval.
 
@@ -380,11 +399,27 @@ Estimated average difference in net_revenue: +50 (treatment minus control).
 Mean was 250 in control and 300 in treatment.
 95% confidence interval: -337.6 to 437.6.
 Analyzed 8 control and 10 treatment rows. Use --details for JSON.
+CSV columns used: unit_id='unit_id', arm='arm', outcome='net_revenue'.
 ```
 
 The arm means and the treatment-minus-control difference use the original metric units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
 
 By default, commas group thousands and a point marks decimals, as in the quoted CSV values `"1,250"` and `"1,250.5"`. Use `--number-format decimal-comma` for exports with values like `"1.250,00"`.
+
+Select `revenue` from the same platform export to read dollar values directly, including `$12.50` and `"$1,234.00"`. Percentages in a numeric outcome are read as fractions (`12.5%` becomes `0.125`).
+
+```sh
+abtest-workbench analyze-continuous --input private/platform-export.csv \
+  --unit-column user_id --arm-column variant --outcome-column revenue --control-label Control
+```
+
+```text
+Estimated average difference in revenue: +610.8 (treatment minus control).
+Mean was 6.25 in control and 617 in treatment.
+95% confidence interval: 583.7 to 637.8.
+Analyzed 2,000 control and 2,000 treatment rows. Use --details for JSON.
+CSV columns used: unit_id='user_id', arm='variant', outcome='revenue'.
+```
 
 ## Export assignment differences
 
@@ -398,6 +433,7 @@ abtest-workbench analyze-continuous --input examples/reconciliation-outcomes.csv
 
 ```text
 Hold for assignment reconciliation. Resolve outcome records with unexpected unit IDs or inconsistent arms before estimating effects.
+CSV columns used: unit_id='unit_id', arm='arm', outcome='net_revenue'.
 Reconciliation differences saved to reconciliation.csv.
 ```
 

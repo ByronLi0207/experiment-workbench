@@ -20,6 +20,7 @@ from reportlab.pdfbase.pdfmetrics import getRegisteredFontNames, registerFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from .analysis import NO_PREREGISTERED_PLAN, input_columns_note
 from .statistics import SPARSE_PLANNING_WARNING
 
 INK = "#142735"
@@ -179,7 +180,7 @@ def _joint_method_note(result: dict) -> str:
 
 def _batch_note(result: dict) -> Optional[str]:
     scope = result.get("batch_scope")
-    note = result["config"].get("batch_note")
+    note = (result["config"] or {}).get("batch_note")
     if scope and note:
         return f"{scope} {note}"
     return scope or note
@@ -238,6 +239,8 @@ def _interaction_rows(result: dict) -> list[list[str]]:
 
 def decision_heading(result: dict) -> str:
     status = result["decision"]["status"]
+    if result["config"] is None and status != NO_PREREGISTERED_PLAN:
+        status = f"{NO_PREREGISTERED_PLAN}. {status}"
     if result["assignment_audit"]["scope"] == "outcome_export":
         return f"Full assignment cohort unverified. {status}"
     return status
@@ -246,7 +249,7 @@ def decision_heading(result: dict) -> str:
 def _decision_detail(result: dict) -> str:
     detail = result["decision"]["detail"]
     primary = result["primary"]
-    if "revenue_guardrail" in result or primary["p_value"] is None:
+    if result["config"] is None or "revenue_guardrail" in result or primary["p_value"] is None:
         return detail
     includes_zero = primary["ci_lower"] <= 0 <= primary["ci_upper"]
     crossed = primary["p_value"] <= result["alpha"]
@@ -271,6 +274,12 @@ def _evidence_cards(result: dict) -> list[tuple[str, str]]:
         return [*cards, ("Monitoring threshold", status)]
     if result["design"] == "randomized_pairs":
         return [("Observed lift (descriptive)", lift), ("Sequential evidence", "Withheld")]
+    if primary["inference_status"] == "exploratory":
+        return [
+            ("Observed treatment lift", lift),
+            (f"Exploratory {100 * (1 - result['alpha']):g}% Newcombe interval", _interval(primary)),
+            ("Exploratory two-sided score p-value", _prob(primary["p_value"])),
+        ]
     if primary["p_value"] is None:
         label = "Observed lift (descriptive)" if primary["effect"] is not None else "Effect estimate"
         return [(label, lift), ("Fixed-sample inference", "Withheld")]
@@ -287,6 +296,8 @@ def _design_note(result: dict) -> str:
         return "Subgroup and CUPED analyses are retrospective."
     if result["design"] == "randomized_pairs":
         return "Requires one fair treatment assignment per preformed pair, independent orientations, and complete outcomes revealed in prespecified order."
+    if result["config"] is None:
+        return "Exploratory estimates assume independent randomized units and one mature outcome per unit."
     return "Assumes independent randomized units, one mature outcome per unit, and a fixed sample plan recorded before inspecting outcomes."
 
 
@@ -315,12 +326,16 @@ def _allocation_note(result: dict) -> str:
             assigned = f"All {audit['assigned_total']:,} assigned units matched by ID and arm."
     elif scope == "archival_contrast":
         assigned = "This check covers the two groups shown here."
+    elif result["config"] is None:
+        assigned = "The full assignment cohort is unverified."
     else:
         assigned = "Allocation screen uses the outcome export only. The full assignment cohort is unverified."
     if srm["applicable"]:
         status = "The allocation check flagged a mismatch" if srm["flagged"] else "The allocation check found no sign of a mismatch"
         counts = f"{srm['n_control']:,} control and {srm['n_treatment']:,} treatment units"
         return f"{assigned} {status} among {counts}."
+    if result["config"] is None:
+        return f"{assigned} An allocation check requires a planned split."
     return f"{assigned} The allocation check is unavailable."
 
 
@@ -493,6 +508,8 @@ def _embedded_chart(chart: Path, alt: str, caption: str) -> str:
 def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> None:
     decision = result["decision"]
     header_label = "Historical experiment" if result["archival"] else "Experiment decision report"
+    if result["config"] is None:
+        header_label = "Exploratory report"
     disclosure = _disclosure_note(result)
     if _internal_trace(result):
         header_label = "Internal paired analysis"
@@ -562,7 +579,7 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
         )
 
     planning = ""
-    if not result["archival"]:
+    if not result["archival"] and result["planning"] is not None:
         if result["design"] == "independent":
             note = escape(_independent_plan_note(result))
             planning = f'<details class="section"><summary>Plan details</summary><p>{note}</p></details>'
@@ -572,6 +589,8 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 
     source = result["provenance"]
     source_html = escape(_source_note(result))
+    columns_note = input_columns_note(result.get("input_columns", {}))
+    columns_html = f"<p>{escape(columns_note)}</p>" if columns_note else ""
     if "url" in source:
         source_html = f'<a href="{escape(source["url"], quote=True)}">{source_html}</a>'
     path.write_text(
@@ -589,7 +608,7 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
 {monitoring}
 {trace}
 {planning}
-<footer><p>{escape(_design_note(result))}</p><p>Source: {source_html} · Workbench v{escape(result["software_version"])}</p></footer>
+<footer><p>{escape(_design_note(result))}</p>{columns_html}<p>Source: {source_html} · Workbench v{escape(result["software_version"])}</p></footer>
 </main></body></html>
 """, encoding="utf-8",
     )
@@ -687,7 +706,7 @@ def write_pdf(result: dict, path: Path) -> None:
             story += [paragraph(note, "small")]
     if result["design"] == "randomized_pairs":
         story += [paragraph("Paired monitoring", "section"), paragraph(_sequence_note(result))]
-    if not result["archival"]:
+    if not result["archival"] and result["planning"] is not None:
         if result["design"] == "independent":
             story += [paragraph("Plan details", "section"), paragraph(_independent_plan_note(result), "small")]
         else:
@@ -696,6 +715,9 @@ def write_pdf(result: dict, path: Path) -> None:
         story += [paragraph("Decision scope", "section")]
         story += [paragraph("The observed lift concerns site visits in this trial. Review conversion, revenue, and rollout costs before using it to make a current decision.")]
     story += [paragraph(_design_note(result), "small")]
+    columns_note = input_columns_note(result.get("input_columns", {}))
+    if columns_note:
+        story += [paragraph(columns_note, "small")]
     source = result["provenance"]
     if "url" in source:
         label = escape(_source_note(result))

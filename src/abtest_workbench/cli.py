@@ -11,8 +11,9 @@ from typing import Optional, Sequence
 
 from . import __version__
 from .analysis import (
-    FIXED_HORIZON_UNAVAILABLE, MIN_PLANNED_TOTAL, ExperimentRows, ReportConfig, analyze,
-    load_assignment_csv, load_experiment_csv, load_paired_roster_csv, read_config, write_reconciliation,
+    FIXED_HORIZON_UNAVAILABLE, MIN_PLANNED_TOTAL, CsvColumns, ExperimentRows, ReportConfig, analyze,
+    input_columns_note, load_assignment_csv, load_experiment_csv, load_paired_roster_csv, read_config,
+    write_reconciliation,
 )
 from .data import HILLSTROM_HOME, HILLSTROM_SHA256, load_hillstrom
 from .statistics import SPARSE_PLANNING_WARNING, plan_continuous_sample_size, plan_sample_size
@@ -51,9 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--replications", type=int, default=4000, help="replications per scenario (default 4000)")
     demo.add_argument("--seed", type=int, default=20261201, help="seed for the benchmark")
 
-    custom = commands.add_parser("analyze", help="analyze a CSV against a declared analysis plan")
+    custom = commands.add_parser("analyze", help="analyze a binary outcome with or without a declared plan")
     custom.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV")
-    custom.add_argument("--config", type=Path, required=True, help="JSON analysis plan")
+    custom.add_argument("--config", type=Path, help="JSON analysis plan (omit for exploratory estimates at alpha 0.05)")
+    custom.add_argument("--outcome-column", help="column with the binary outcome (default outcome)")
     custom.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger for independent mode")
     custom.add_argument("--pair-roster", type=Path, help="predeclared unit_id,arm,pair_order roster for paired mode")
     custom.add_argument(
@@ -64,7 +66,7 @@ def _parser() -> argparse.ArgumentParser:
 
     continuous = commands.add_parser("analyze-continuous", help="estimate a difference in means with a Welch interval")
     continuous.add_argument("--input", type=Path, required=True, help="one-row-per-unit CSV from a completed test")
-    continuous.add_argument("--metric-column", default="outcome", help="numeric outcome column (default outcome)")
+    continuous.add_argument("--outcome-column", "--metric-column", help="numeric outcome column (default outcome)")
     continuous.add_argument(
         "--number-format", choices=("decimal-point", "decimal-comma"),
         help='use decimal-point for "1,250.00" or decimal-comma for "1.250,00"',
@@ -74,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     continuous.add_argument("--treatment-share", type=float, help="expected treatment share with --assignments (default 0.5)")
     continuous.add_argument("--details", action="store_true", help="print the numerical results as JSON")
     for command in (custom, continuous):
+        command.add_argument("--unit-column", help="column with the unit ID (default unit_id)")
+        command.add_argument("--arm-column", help="column with the assigned arm (default arm)")
+        command.add_argument("--control-label", help="arm value for control (default control)")
         command.add_argument(
             "--reconciliation-output", type=Path, metavar="FILE", help="write unit-level differences to a new private CSV",
         )
@@ -278,7 +283,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.treatment_share is not None and args.assignments is None:
                 raise ValueError("--treatment-share requires --assignments")
             result = analyze_continuous(
-                args.input, args.metric_column, args.alpha, assignments=args.assignments,
+                args.input, alpha=args.alpha, assignments=args.assignments,
+                columns=CsvColumns(args.unit_column, args.arm_column, args.outcome_column, args.control_label),
                 treatment_share=.5 if args.treatment_share is None else args.treatment_share,
                 reconciliation_output=args.reconciliation_output, number_format=args.number_format,
             )
@@ -293,6 +299,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 confidence = 100 * (1 - result["alpha"])
                 print(f"{confidence:g}% confidence interval: {result['ci_lower']:.4g} to {result['ci_upper']:.4g}.")
                 print(f"Analyzed {result['n_control']:,} control and {result['n_treatment']:,} treatment rows. Use --details for JSON.")
+            if not args.details:
+                columns_note = input_columns_note(result["input_columns"])
+                if columns_note:
+                    print(columns_note)
             if args.reconciliation_output is not None:
                 if result["assignment_audit"]["status"] == "complete":
                     print(_NO_RECONCILIATION_CSV, file=sys.stderr if args.details else sys.stdout)
@@ -303,22 +313,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.command == "demo":
             result = _demo(args)
         else:
-            config = read_config(args.config)
-            guardrail = config.revenue_guardrail
+            config = read_config(args.config) if args.config is not None else None
+            if config is None and (args.pair_roster is not None or args.include_pair_trace):
+                raise ValueError("--pair-roster and --include-pair-trace require --config with a randomized_pairs plan")
+            guardrail = config.revenue_guardrail if config is not None else None
             if guardrail is not None and args.assignments is None:
                 raise ValueError(f"{args.config.name}: revenue_guardrail requires --assignments with the full ledger")
             differences_path = args.reconciliation_output
             if differences_path is not None:
-                if config.design == "randomized_pairs":
+                if config is not None and config.design == "randomized_pairs":
                     if args.pair_roster is None or args.assignments is not None:
                         raise ValueError("--reconciliation-output requires --pair-roster for randomized_pairs")
                 elif args.assignments is None or args.pair_roster is not None:
                     raise ValueError("--reconciliation-output requires --assignments for independent analysis")
             outcome_duplicates = {} if differences_path is not None else None
             assignment_duplicates = {} if differences_path is not None else None
+            used_columns, used_labels = {}, {}
             rows, digest = load_experiment_csv(
                 args.input, duplicates=outcome_duplicates,
                 revenue_column=guardrail.metric_column if guardrail is not None else None,
+                columns=CsvColumns(args.unit_column, args.arm_column, args.outcome_column, args.control_label),
+                used_columns=used_columns, used_labels=used_labels,
             )
             provenance = {"label": "User-supplied experiment export", "sha256": digest}
             assignments = None
@@ -339,7 +354,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = analyze(
                 rows, config, provenance=provenance, assignments=assignments, paired_roster=roster,
                 include_pair_trace=args.include_pair_trace,
+                **{f"{arm}_label": label for arm, label in used_labels.items() if label.casefold() != arm},
             )
+            result["input_columns"] = used_columns
 
         from .report import decision_heading, write_reports
 
@@ -351,8 +368,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             effect = result["primary"]["effect"]
             lift = "observed lift unavailable" if effect is None else f"{100 * effect:+.2f} pp observed lift"
             print(f"{decision_heading(result)}: {lift}")
-            if decision["status"] == FIXED_HORIZON_UNAVAILABLE and result["planned_total"] is not None:
+            if result["config"] is None or (
+                decision["status"] == FIXED_HORIZON_UNAVAILABLE and result["planned_total"] is not None
+            ):
                 print(decision["detail"])
+        columns_note = input_columns_note(result.get("input_columns", {}))
+        if columns_note:
+            print(columns_note)
         print(f"Open {args.output / 'index.html'} to review the result and assignment checks.")
         if reconciliation_written:
             print(f"Reconciliation differences saved to {args.reconciliation_output}.")
