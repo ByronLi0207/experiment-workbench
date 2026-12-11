@@ -55,6 +55,22 @@ def test_revenue_export_matches_welch_reference(tmp_path, capsys):
     assert_welch(result, [1250.50, 0, -37.75], [2500.25, -1050.10, 350, 925.25], 0.1)
 
 
+def test_missing_default_metric_explains_how_to_select_an_existing_column(tmp_path, capsys):
+    csv_text = (
+        "unit_id,arm,strength\nc1,control,2\nc2,control,4\n"
+        "t1,treatment,3\nt2,treatment,5\n"
+    )
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 2
+    assert output.out == ""
+    assert "CSV line 1, column outcome" in output.err
+    assert "Use --metric-column" in output.err
+
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--metric-column", "strength")
+    assert code == 0
+    assert json.loads(output.out)["effect"] == 1
+
+
 def test_valid_thousands_groups_are_read_by_default(tmp_path, capsys):
     csv_text = (
         'unit_id,arm,outcome\nc1,control,"1,250"\nc2,control,"12,480"\n'

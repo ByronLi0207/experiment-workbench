@@ -69,9 +69,14 @@ def _load_arms(
             if name in columns:
                 raise _csv_error(path, header_line, name, "duplicate header. Give each column a unique name.")
             columns[name] = index
-        for name in ("unit_id", "arm", metric):
+        for name in ("unit_id", "arm"):
             if name not in columns:
                 raise _csv_error(path, header_line, name, "required header is missing. Add the column to the export.")
+        if metric not in columns:
+            raise _csv_error(
+                path, header_line, metric,
+                "required metric header is missing. Use --metric-column to select a numeric column in the export.",
+            )
 
         for line, row in rows:
             _check_csv_width(path, line, row, names)
