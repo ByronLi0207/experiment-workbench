@@ -1,7 +1,7 @@
 # Analyst runbook
 
 Follow the README to [install the command](../README.md#install) and [get the example files](../README.md#analyze-a-test). Run these commands from the repository root.
-For an example with published data, see the [fundraising case](case-fundraising.md#prepare-the-export).
+For an example with published data, see the [fundraising case](case-fundraising.md#prepare-the-export). For a randomized job-training program with earnings as the outcome, see the [job-training case](case-job-training.md#prepare-the-export).
 
 ## Plan a conversion test
 
