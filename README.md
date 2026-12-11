@@ -42,14 +42,14 @@ Preview from the historical email experiment. On the [HTML sample's file page](s
 
 ## More commands
 
-After installing with pip, run these commands from the clone root. For the fundraising case, prepare the CSV in an empty directory and run the command there.
+After installing with pip, run these commands from the clone root.
 
 | Task | Command |
 | --- | --- |
 | [Size a conversion test](docs/runbook.md#plan-a-conversion-test) | `abtest-workbench plan --baseline 0.10 --lift 0.02 --config-output plan.json` |
 | [Check a revenue guardrail](docs/runbook.md#review-conversion-and-revenue-together) | `abtest-workbench analyze --input examples/checkout-metrics-7d.csv --config examples/checkout-plan.json --assignments examples/checkout-assignments.csv --output output/checkout-guardrail-report` |
 | [Estimate a change in an average](docs/runbook.md#plan-and-analyze-an-average) | `abtest-workbench analyze-continuous --input examples/revenue-per-user.csv --metric-column net_revenue > revenue-estimate.txt` |
-| [Run a real fundraising case](docs/case-fundraising.md#prepare-the-export) | `abtest-workbench analyze-continuous --input donations.csv --metric-column donation_usd` |
+| [Run a real fundraising case](docs/case-fundraising.md#prepare-the-export) | Download the public CSV (10 MB), keep three columns with `awk`, then run `analyze-continuous` (steps in the case page) |
 
 The [usage guide](docs/runbook.md) has full commands and example output.
 
