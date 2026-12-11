@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import sys
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -223,6 +224,9 @@ def _demo(args: argparse.Namespace) -> dict:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    if argv is None and isinstance(sys.stdout, TextIOWrapper):
+        # Keep the console encoding and escape any unrepresentable characters.
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = _parser().parse_args(argv)
     reconciliation_written = False
     try:
@@ -334,6 +338,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 revenue_column=guardrail.metric_column if guardrail is not None else None,
                 columns=CsvColumns(args.unit_column, args.arm_column, args.outcome_column, args.control_label),
                 used_columns=used_columns, used_labels=used_labels,
+                allow_pair_order=config is not None,
             )
             provenance = {"label": "User-supplied experiment export", "sha256": digest}
             assignments = None

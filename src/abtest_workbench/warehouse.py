@@ -165,15 +165,10 @@ def _parse_template(value: object, location: str) -> _Template:
 
 
 def _scoped_rows(path: Path, mapping: _ColumnMap, scope: dict[str, str]) -> Iterator[tuple[int, dict[str, str]]]:
-    try:
-        _, _, records = _input_csv(
-            path, set(mapping.columns.values()),
-            missing_header_help="Update the column map to match the CSV headers, or add the missing columns to the export.",
-        )
-    except UnicodeDecodeError as error:
-        line = error.object.count(b"\n", 0, error.start) + 1
-        column = error.start - error.object.rfind(b"\n", 0, error.start)
-        raise _csv_error(path, line, str(column), "invalid UTF-8 byte. Save the CSV as UTF-8.") from error
+    _, _, records = _input_csv(
+        path, set(mapping.columns.values()),
+        missing_header_help="Update the column map to match the CSV headers, or add the missing columns to the export.",
+    )
     for line, raw in records:
         if not any(value.strip() for value in raw.values()):
             continue

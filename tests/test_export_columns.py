@@ -75,3 +75,54 @@ def test_export_import_rejects_ambiguous_columns_and_arms(tmp_path, capsys, csv_
     export.write_text(csv_text, encoding="utf-8")
     assert main(["analyze-continuous", "--input", str(export)]) == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["analyze", "analyze-continuous"])
+def test_legacy_encoding_error_names_physical_line_and_column(tmp_path, capsys, command):
+    export = tmp_path / "legacy-windows.csv"
+    export.write_bytes(
+        "User ID,Variant,Is Converted,Order Value,Note\r\n"
+        "c1,control,yes,10,manual\r\n\r\n"
+        "c2,control,no,20,caf\xe9\r\n"
+        "t1,treatment,yes,30,clean\r\n"
+        "t2,treatment,no,50,clean\r\n".encode("cp1252")
+    )
+    options = ["--output", str(tmp_path / "report")] if command == "analyze" else [
+        "--outcome-column", "Order Value",
+    ]
+    assert main([command, "--input", str(export), *options]) == 2
+    assert (
+        "legacy-windows.csv: CSV line 4, column 21: invalid UTF-8 byte. Save the CSV as UTF-8."
+        in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize("command", ["analyze", "analyze-continuous"])
+def test_semicolon_export_error_identifies_the_delimiter(tmp_path, capsys, command):
+    export = tmp_path / "regional-semi.csv"
+    export.write_bytes(
+        b"User ID;Variant;Order Value\r\nc1;control;12,50\r\nc2;control;14,00\r\n"
+        b"t1;treatment;17,00\r\nt2;treatment;21,50\r\n"
+    )
+    options = ["--output", str(tmp_path / "report")] if command == "analyze" else [
+        "--outcome-column", "Order Value", "--number-format", "decimal-comma",
+    ]
+    assert main([command, "--input", str(export), *options]) == 2
+    assert (
+        "regional-semi.csv: CSV line 1, column 1: expected comma-separated headers. Save as a comma-delimited CSV."
+        in capsys.readouterr().err
+    )
+
+
+def test_shared_source_column_error_names_the_header_and_both_flags(tmp_path, capsys):
+    export = tmp_path / "wrong-kind.csv"
+    export.write_text("User ID,Variant,Is Converted\nc4,control,yes\nt1,treatment,no\n", encoding="utf-8")
+
+    assert main([
+        "analyze", "--input", str(export), "--unit-column", "Is Converted", "--output", str(tmp_path / "report"),
+    ]) == 2
+    assert (
+        "wrong-kind.csv: CSV line 1, column Is Converted: selected for both unit_id and outcome. "
+        "Choose separate headers with --unit-column and --outcome-column."
+        in capsys.readouterr().err
+    )

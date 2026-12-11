@@ -124,8 +124,9 @@ file and the report marks the full list as unverified.
 | `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
 | `pair_order` | `randomized_pairs` design | Pair number set before looking at outcomes. Each pair has one row per arm, and completed pairs start at 1 with no gaps. |
 
-CSV headers and arm values ignore case and outer spaces. Use a decimal point
-and quote values with thousands separators, such as `"1,250.00"`.
+Save the export as a comma-delimited UTF-8 CSV, with or without a byte order
+mark. CSV headers and arm values ignore case and outer spaces. Use a decimal
+point and quote values with thousands separators, such as `"1,250.00"`.
 
 Unrecognized columns are ignored. Fields reserved for the other design raise
 an error. Fill every outcome and every covariate or segment cell when its
@@ -406,7 +407,7 @@ The arm means and the treatment-minus-control difference use the original metric
 
 By default, commas group thousands and a point marks decimals, as in the quoted CSV values `"1,250"` and `"1,250.5"`. Use `--number-format decimal-comma` for exports with values like `"1.250,00"`.
 
-Select `revenue` from the same platform export to read dollar values directly, including `$12.50` and `"$1,234.00"`. Percentages in a numeric outcome are read as fractions (`12.5%` becomes `0.125`).
+Select `revenue` from the same platform export to read dollar values directly, including `$12.50`, `"$1,234.00"`, and accounting negatives such as `"($1,234.00)"`. Percentages in a numeric outcome are read as fractions (`12.5%` becomes `0.125`).
 
 ```sh
 abtest-workbench analyze-continuous --input private/platform-export.csv \

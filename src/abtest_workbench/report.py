@@ -12,6 +12,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
+from unicodedata import normalize
 
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
@@ -632,6 +633,7 @@ def write_pdf(result: dict, path: Path) -> None:
     }
 
     def paragraph(value: str, style: str = "body") -> Paragraph:
+        value = normalize("NFC", value)
         paragraph_style = styles[style]
         cjk_font = None
         if re.search(r"[\u3040-\u30ff\uff66-\uff9f]", value):

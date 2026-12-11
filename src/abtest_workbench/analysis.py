@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, TextIO
+from unicodedata import category, normalize
 
 import numpy as np
 
@@ -35,6 +36,7 @@ MIN_PLANNED_TOTAL = 4
 FIXED_HORIZON_UNAVAILABLE = "Fixed-horizon decision unavailable"
 NO_PREREGISTERED_PLAN = "No pre-registered plan"
 _GROUPED_COVARIATE = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?")
+_INVALID_UTF8 = re.compile(r"[\udc80-\udcff]")
 _BINARY_EXPORT_VALUES = {
     "0": 0, "false": 0, "no": 0, "fail": 0, "0%": 0,
     "1": 1, "true": 1, "yes": 1, "pass": 1, "100%": 1,
@@ -199,7 +201,15 @@ def _csv_error(path: Path, line: int, column: str, message: str) -> ValueError:
 
 
 def _csv_records(path: Path, handle: TextIO, *, quote_hint: str) -> Iterator[tuple[int, list[str]]]:
-    reader = csv.reader(handle, strict=True, skipinitialspace=True)
+    def checked_lines() -> Iterator[str]:
+        # The decoder marks invalid bytes so we can locate them even in a quoted multiline record.
+        for line, text in enumerate(handle, start=1):
+            invalid = _INVALID_UTF8.search(text)
+            if invalid is not None:
+                raise _csv_error(path, line, str(invalid.start() + 1), "invalid UTF-8 byte. Save the CSV as UTF-8.")
+            yield text
+
+    reader = csv.reader(checked_lines(), strict=True, skipinitialspace=True)
     while True:
         line = reader.line_num + 1
         try:
@@ -260,6 +270,8 @@ def _select_csv_columns(
     selected = {}
     missing = []
     columns = header.columns
+    if len(columns) == 1 and ";" in next(iter(columns)):
+        raise _csv_error(path, header.line, "1", "expected comma-separated headers. Save as a comma-delimited CSV.")
     for role, flag, override, aliases in roles:
         name = role if override is None else override.strip().casefold()
         if name and name in columns:
@@ -288,9 +300,21 @@ def _select_csv_columns(
             "Rename the corresponding columns or use --unit-column, --arm-column and --outcome-column. "
             f"Found headers: {found}."
         )
-    if len(set(selected.values())) != len(selected):
-        raise ValueError(f"{path.name}: CSV line {header.line}: Map each field to a different CSV column.")
+    mapped_roles = {}
+    for role, flag, _, _ in roles:
+        source = selected[role]
+        if source in mapped_roles:
+            other_role, other_flag = mapped_roles[source]
+            raise _csv_error(
+                path, header.line, source, f"selected for both {other_role} and {role}. "
+                f"Choose separate headers with {other_flag} and {flag}.",
+            )
+        mapped_roles[source] = (role, flag)
     return selected
+
+
+def _is_arm_label(text: str) -> bool:
+    return bool(text) and all(char.isprintable() or category(char) == "Zs" for char in text)
 
 
 @dataclass
@@ -300,26 +324,36 @@ class _ArmLabels:
     first_treatment_line: Optional[int] = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        self.control = self.control.strip().casefold()
-        if not self.control or not self.control.isprintable():
+        label = self.control.strip()
+        if not _is_arm_label(label):
             raise ValueError("--control-label must be a nonempty label on one line")
+        self.control = normalize("NFC", label).casefold()
 
     def classify(self, label: str, path: Path, line: int, column: str) -> int:
-        if not label or not label.isprintable():
-            raise _csv_error(path, line, column, "restore the nonempty arm label from the source export")
-        name = label.casefold()
-        if name == self.control:
-            self.source.setdefault("control", label)
-            return 0
-        if self.first_treatment_line is None:
+        if not _is_arm_label(label):
+            raise _csv_error(path, line, column, "restore a nonempty, single-line arm label from the source export")
+        normalized = normalize("NFC", label)
+        name = normalized.casefold()
+        arm = "control" if name == self.control else "treatment"
+        first = self.source.setdefault(arm, label)
+        if first != label:
+            first_normalized = normalize("NFC", first)
+            if first_normalized.casefold() != name:
+                raise _csv_error(
+                    path, line, column,
+                    "more than one non-control arm. Check --control-label and select a two-arm export.",
+                )
+            # Whole-label folding can erase a difference such as sharp S versus two letters.
+            if first_normalized.lower() != normalized.lower() and (
+                [char.casefold() for char in first_normalized] != [char.casefold() for char in normalized]
+            ):
+                raise _csv_error(
+                    path, line, column, f"arm labels {first!r} and {label!r} have the same case-insensitive spelling. "
+                    "Give each arm a distinct label in the export.",
+                )
+        if arm == "treatment" and self.first_treatment_line is None:
             self.first_treatment_line = line
-            self.source["treatment"] = label
-        elif self.source["treatment"].casefold() != name:
-            raise _csv_error(
-                path, line, column,
-                "more than one non-control arm. Check --control-label and select a two-arm export.",
-            )
-        return 1
+        return int(arm == "treatment")
 
     def check_control(self, path: Path, column: str) -> None:
         line = self.first_treatment_line
@@ -338,9 +372,9 @@ def _input_csv(
     missing_header_help: str = "Rename the corresponding columns or add them to the export.",
 ) -> tuple[bytes, _CsvHeader, Iterator[tuple[int, dict[str, str]]]]:
     payload = path.read_bytes()
-    source_text = payload.decode("utf-8-sig")
+    source_text = payload.decode("utf-8-sig", errors="surrogateescape")
     has_nul = "\x00" in source_text
-    # Older CSV readers reject NUL before we can name its column. Strict UTF-8 cannot contain this surrogate.
+    # Older CSV readers reject NUL before we can name its column. The decoder never emits this surrogate.
     if has_nul:
         source_text = source_text.replace("\x00", "\udc00")
     source = _csv_records(path, io.StringIO(source_text, newline=""), quote_hint="Check quoted fields.")
@@ -461,7 +495,7 @@ def _covariate_value(text: str, path: Path, line: int) -> float:
 def load_experiment_csv(
     path: Path, *, duplicates: Optional[dict[str, ValueError]] = None, revenue_column: Optional[str] = None,
     columns: Optional[CsvColumns] = None, used_columns: Optional[dict[str, str]] = None,
-    used_labels: Optional[dict[str, str]] = None,
+    used_labels: Optional[dict[str, str]] = None, allow_pair_order: bool = True,
 ) -> tuple[ExperimentRows, str]:
     """Return a normalized export and its SHA-256 digest without disclosing unit data."""
     roles = ("unit_id", "arm", "outcome")
@@ -484,6 +518,11 @@ def load_experiment_csv(
         if revenue_column in selected_keys:
             raise _csv_error(path, header.line, revenue_column, "map the revenue guardrail to a separate column")
         fields = fields - selected_keys
+    if not allow_pair_order and "pair_order" in fields:
+        raise _csv_error(
+            path, header.line, header.columns["pair_order"],
+            "supply --config with a randomized_pairs plan for paired data. Remove this column for independent data.",
+        )
     if used_columns is not None:
         used_columns.update(selected if selected is not None else {role: header.columns[role] for role in roles})
         used_columns.update({
@@ -1180,6 +1219,8 @@ def analyze(
                 primary["effect"] = None
     cuped, cuped_status = _cuped_result(rows, config, decision["tone"] == "hold")
     _release_primary(primary, bool(sequence is not None and sequence["trace_included"]))
+    if not primary["n_treatment"] and control_label.casefold() == treatment_label.casefold():
+        treatment_label = "Treatment (absent from export)"
     public_config = asdict(config) if config is not None else None
     optional_results = {}
     planning = None

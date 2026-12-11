@@ -6,10 +6,11 @@ import math
 import re
 from collections import defaultdict
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from statistics import stdev
+from sys import float_info
 from typing import Optional
 
 import numpy as np
@@ -36,27 +37,45 @@ def _metric_value(
         raise _csv_error(
             path, line, column, "missing metric value. Restore the value from the source export."
         )
-    normalized = text.translate(_SWAP_SEPARATORS) if number_format == "decimal-comma" else text
+    decimal_comma = number_format == "decimal-comma"
+    normalized = text.translate(_SWAP_SEPARATORS) if decimal_comma else text
     currency = normalized.startswith(("$", "+$", "-$"))
     percentage = allow_percentage and not currency and normalized.endswith("%")
-    if currency:
+    if normalized.startswith("(") and normalized.endswith(")"):
+        normalized = "-" + normalized[1:-1].strip().removeprefix("$")
+    elif currency:
         normalized = normalized.replace("$", "", 1)
     elif percentage:
         normalized = normalized[:-1].rstrip()
     if _NUMBER.fullmatch(normalized):
-        normalized = normalized.replace(",", "")
-        value = float(normalized)
-        if math.isfinite(value):
-            # Keep the source digits where floats cannot distinguish consecutive integers.
-            number = Fraction(Decimal(normalized)) if abs(value) >= 2**53 else value
-            return number / 100 if percentage else number
+        try:
+            amount = Decimal(normalized.replace(",", ""))
+            sign, digits, exponent = amount.as_tuple()
+            if percentage:
+                amount = Decimal((sign, digits, exponent - 2))
+        except InvalidOperation:
+            pass
+        else:
+            value = float(amount)
+            if math.isfinite(value) and (value != 0 or amount.is_zero()):
+                # Preserve source digits where nearby inputs can round to the same float.
+                if len(digits) > float_info.dig or abs(value) >= 2**53:
+                    return Fraction(amount)
+                return value
+        raise _csv_error(
+            path, line, column,
+            "metric value is outside the supported numeric range. Rescale the metric to a different unit.",
+        )
     message = (
         "expected a finite number. For thousands separators, use 1 to 3 digits with "
         "no leading zero in the first group and exactly three digits in each later group. "
-        'Use a decimal point and quote values with commas, as in "1,250.00".'
     )
-    if suggest_number_format:
-        message += " For exports with decimal commas, use --number-format decimal-comma."
+    if decimal_comma:
+        message += 'Use a decimal comma and quote values with commas, as in "1.250,00".'
+    else:
+        message += 'Use a decimal point and quote values with commas, as in "1,250.00".'
+        if suggest_number_format:
+            message += " For exports with decimal commas, use --number-format decimal-comma."
     raise _csv_error(path, line, column, message)
 
 
@@ -68,7 +87,7 @@ def _load_arms(
     by_arm: tuple[list[float | Fraction], list[float | Fraction]] = ([], [])
     seen: set[str] = set()
     unit_ids, treatments = [], []
-    with path.open(encoding="utf-8-sig", newline="") as handle:
+    with path.open(encoding="utf-8-sig", errors="surrogateescape", newline="") as handle:
         rows = _csv_records(path, handle, quote_hint="Check delimiters and closing quotes.")
         header_line, cells = next(rows, (1, []))
         header = _csv_header(path, header_line, cells, allow_blank=False)

@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -209,16 +210,18 @@ def test_chartless_cli_analysis_does_not_load_matplotlib(tmp_path):
         "assert 'matplotlib' not in sys.modules\n"
         "raise SystemExit(code)\n"
     )
-    output = tmp_path / "report"
+    output = tmp_path / "report-\u6d4b"
     completed = subprocess.run(
         [
             sys.executable, "-c", script, "analyze", "--input", str(data),
             "--config", str(config), "--output", str(output),
         ],
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     assert completed.returncode == 0, completed.stderr
+    assert str(output / "index.html") in completed.stdout
     assert (output / "executive-summary.pdf").is_file()
 
 
