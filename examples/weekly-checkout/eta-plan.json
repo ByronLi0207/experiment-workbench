@@ -1,0 +1,17 @@
+{
+  "experiment": "Synthetic delivery estimate",
+  "metric": "7-day paid conversion",
+  "baseline_rate": 0.24,
+  "absolute_lift": 0.12,
+  "treatment_share": 0.5,
+  "alpha": 0.05,
+  "srm_alpha": 0.01,
+  "target_power": 0.8,
+  "planned_total": 200,
+  "design": "independent",
+  "revenue_guardrail": {
+    "metric_column": "net_revenue_cad_7d",
+    "loss_floor": -1.0,
+    "currency": "CAD"
+  }
+}

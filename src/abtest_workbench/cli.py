@@ -86,6 +86,12 @@ def _parser() -> argparse.ArgumentParser:
     weekly.add_argument("--format", choices=("csv", "markdown"), default="csv", help="output format (default csv)")
     weekly.add_argument("--output", type=Path, required=True, help="new weekly report file")
 
+    batch = commands.add_parser("weekly-batch", help="run a weekly handoff from one pair of warehouse exports")
+    batch.add_argument("--assignments", type=Path, required=True, help="raw warehouse assignment CSV")
+    batch.add_argument("--outcomes", type=Path, required=True, help="raw warehouse outcome CSV")
+    batch.add_argument("--batch", type=Path, required=True, help="JSON snapshot date, experiment mappings and plan paths")
+    batch.add_argument("--output", type=Path, required=True, help="new directory for experiment reports and weekly tables")
+
     exports = commands.add_parser("prepare-exports", help="prepare a mature cohort from saved warehouse CSVs")
     exports.add_argument("--assignments", type=Path, required=True, help="raw warehouse assignment CSV")
     exports.add_argument("--outcomes", type=Path, required=True, help="raw warehouse outcome CSV")
@@ -224,6 +230,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             decision_counts = ", ".join(f"{decision} ({count})" for decision, count in decisions.items())
             print(f"Decisions reported: {decision_counts}.")
             print(f"Weekly report saved to {args.output}.")
+            return 0
+
+        if args.command == "weekly-batch":
+            from .batch import run_weekly_batch
+
+            decisions, metrics = run_weekly_batch(args.assignments, args.outcomes, args.batch, args.output)
+            decision_counts = ", ".join(f"{decision} ({count})" for decision, count in decisions.items())
+            print(f"Decisions reported: {decision_counts}.")
+            reports = sum(decisions.values())
+            print(f"Weekly report ready: {metrics} {'metric' if metrics == 1 else 'metrics'} from "
+                  f"{reports} {'report' if reports == 1 else 'reports'}.")
+            print(f"Reports saved to {args.output} (weekly.csv and weekly.md).")
             return 0
 
         if args.command == "prepare-exports":

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from abtest_workbench.cli import main
+from abtest_workbench.weekly import write_weekly_reports
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -43,10 +44,10 @@ def _weekly(output, *reports, format=None):
     return main(command)
 
 
-def _csv_rows(path):
+def _csv_rows(path, *, batch_note=False):
     with path.open(encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
-        assert reader.fieldnames == HEADERS
+        assert reader.fieldnames == (HEADERS + ["Batch note"] if batch_note else HEADERS)
         return list(reader)
 
 
@@ -77,7 +78,7 @@ def test_weekly_csv_combines_checkout_warehouse_exports_with_plain_conversion(
     assert str(output).replace("\\", "/") in lines[-1].replace("\\", "/")
     assert not message.err
 
-    conversion, revenue, ordinary = _csv_rows(output)
+    conversion, revenue, ordinary = _csv_rows(output, batch_note=True)
     assert {row["Snapshot date"] for row in (conversion, revenue, ordinary)} == {"2026-11-30"}
     assert (conversion["Experiment ID"], revenue["Experiment ID"], ordinary["Experiment ID"]) == (
         "ca-address-autofill", "ca-address-autofill", "checkout-layout",
@@ -88,6 +89,7 @@ def test_weekly_csv_combines_checkout_warehouse_exports_with_plain_conversion(
         assert row["Overall decision"] == "Rollout criteria met"
         assert row["Metric check"] == "Pass"
         assert float(row["Confidence (%)"]) == 95
+        assert row["Batch note"] == "Assigned November 16-22, 2026 (PT). 7-day follow-up. Snapshot November 30, 2026 (PT)."
 
     assert conversion["Metric"] == "7-day purchase conversion"
     # Paid-order counts read independently from the two raw export groups.
@@ -116,6 +118,7 @@ def test_weekly_csv_combines_checkout_warehouse_exports_with_plain_conversion(
     assert ordinary["Required lower bound"] == "Not used"
     assert ordinary["Metric check"] == "See decision"
     assert ordinary["Overall decision"] == "Evidence of a higher rate"
+    assert ordinary["Batch note"] == ""
 
 
 def test_weekly_markdown_keeps_the_input_key_and_writes_one_file(tmp_path, ordinary_report):
@@ -130,6 +133,62 @@ def test_weekly_markdown_keeps_the_input_key_and_writes_one_file(tmp_path, ordin
     assert "2026-11-30" in markdown
     assert "95" in markdown and "percentage points" in markdown
     assert "results.json" in markdown
+
+
+def test_weekly_markdown_links_each_batch_to_its_report(tmp_path, ordinary_report):
+    handoff = tmp_path / "handoff" / "weekly.md"
+    first = ordinary_report.parent.rename(tmp_path / "Wallet #1") / ordinary_report.name
+    second = tmp_path / "eta [2].json"
+    data = json.loads(first.read_text(encoding="utf-8"))
+    data["config"]["batch_note"] = "Assigned November 23-29 (PT). 7-day follow-up."
+    first.write_text(json.dumps(data), encoding="utf-8")
+    data["config"]["batch_note"] = "Assigned November 22-28 (PT). 7-day follow-up | CAD."
+    second.write_text(json.dumps(data), encoding="utf-8-sig")
+
+    assert _weekly(
+        handoff, ("wallet", "2026-12-07", first), ("eta", "2026-12-07", second), format="markdown",
+    ) == 0
+    batches = [line for line in handoff.read_text(encoding="utf-8").splitlines() if line.startswith("- ")]
+    assert batches == [
+        "- wallet (2026-12-07). Assigned November 23-29 (PT). 7-day follow-up. [Open report](../Wallet%20%231/index.html)",
+        "- eta (2026-12-07). Assigned November 22-28 (PT). 7-day follow-up &#124; CAD. [Open results JSON](../eta%20%5B2%5D.json)",
+    ]
+
+
+def test_batch_handoff_omits_empty_columns_and_lists_shared_snapshot_once(tmp_path, ordinary_report):
+    csv_output, md_output = tmp_path / "week.csv", tmp_path / "week.md"
+    entries = [("checkout", "2026-12-07", str(ordinary_report))]
+    assert write_weekly_reports(entries, csv_output, md_output) == ({"Evidence of a higher rate": 1}, 1)
+    with csv_output.open(encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.DictReader(file))
+    row, = rows
+    assert list(row) == [header for header in HEADERS if header not in {"Required lower bound", "Metric check"}]
+    assert float(row["Change"]) == pytest.approx(100 * (76 - 39) / 240)
+    markdown = md_output.read_text(encoding="utf-8")
+    assert markdown.count("2026-12-07") == 1
+    assert "| Experiment ID | Metric |" in markdown
+    assert "- checkout [Open report](ordinary/index.html)" in markdown
+
+
+def test_batch_handoff_combines_scope_and_note_and_keeps_existing_output(tmp_path, ordinary_report):
+    data = json.loads(ordinary_report.read_text(encoding="utf-8"))
+    data["batch_scope"] = "Assigned 2026-11-23 through 2026-11-29. Follow-up 7 days."
+    data["config"]["batch_note"] = 'Includes checkout, "mobile" segment.'
+    ordinary_report.write_text(json.dumps(data), encoding="utf-8")
+    csv_output, md_output = tmp_path / "week.csv", tmp_path / "week.md"
+    entries = [("checkout", "2026-12-07", str(ordinary_report))]
+    md_output.write_text("prior content\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="week.md already exists"):
+        write_weekly_reports(entries, csv_output, md_output)
+    assert not csv_output.exists()
+    assert md_output.read_text(encoding="utf-8") == "prior content\n"
+
+    md_output = tmp_path / "new.md"
+    write_weekly_reports(entries, csv_output, md_output)
+    with csv_output.open(encoding="utf-8-sig", newline="") as file:
+        row, = csv.DictReader(file)
+    assert row["Batch note"] == data["batch_scope"] + " " + data["config"]["batch_note"]
+    assert row["Batch note"] in md_output.read_text(encoding="utf-8")
 
 
 def test_weekly_utf8_csv_keeps_an_experiment_on_distinct_snapshots(tmp_path, ordinary_report):
@@ -158,7 +217,7 @@ def test_weekly_holds_when_mature_assignments_have_missing_outcomes(tmp_path):
     )
     output = tmp_path / "hold.csv"
     assert _weekly(output, ("test-checkout", "2026-11-30", result)) == 0
-    primary, revenue = _csv_rows(output)
+    primary, revenue = _csv_rows(output, batch_note=True)
     for row in (primary, revenue):
         assert row["Assignment check"] == "Missing outcomes"
         assert row["Overall decision"] == "Hold for incomplete outcomes"
@@ -181,7 +240,7 @@ def test_weekly_keeps_a_passing_bound_above_its_floor_when_displayed(tmp_path):
 
     csv_output = tmp_path / "weekly.csv"
     assert _weekly(csv_output, report) == 0
-    _, revenue = _csv_rows(csv_output)
+    _, revenue = _csv_rows(csv_output, batch_note=True)
     assert float(revenue["Lower bound"]) > float(revenue["Required lower bound"])
 
     markdown_output = tmp_path / "weekly.md"

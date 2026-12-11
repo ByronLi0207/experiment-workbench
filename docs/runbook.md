@@ -186,6 +186,28 @@ To append the two rows to a weekly workbook, open `canada-checkout-report/metric
 
 Combine ordinary conversion results and experiments with revenue guardrails in one weekly table. Start with the synthetic warehouse exports below. The example uses invented shoppers and activity.
 
+### Run several experiments from one snapshot
+
+Use two shared warehouse exports and a batch file for a recurring rollout meeting. This synthetic checkout example has 452 assignment rows and 440 outcome rows for December 7, 2026, plus four outcome rows from the day before. The shoppers and activity are invented. The exports keep the original shopper and experiment keys, including shoppers who appear in both experiments. [Assignments](../examples/weekly-checkout/assignments.csv) · [Outcomes](../examples/weekly-checkout/outcomes.csv) · [Batch file](../examples/weekly-checkout/weekly.json)
+
+```sh
+abtest-workbench weekly-batch --assignments examples/weekly-checkout/assignments.csv \
+  --outcomes examples/weekly-checkout/outcomes.csv --batch examples/weekly-checkout/weekly.json \
+  --output output/weekly-checkout
+```
+
+```text
+Decisions reported: Hold rollout (1), Rollout criteria met (1).
+Weekly report ready: 4 metrics from 2 reports.
+Reports saved to output/weekly-checkout (weekly.csv and weekly.md).
+```
+
+Open `weekly.csv` in Excel and use `weekly.md` for the meeting. The Markdown lists each assignment window and links to the full report. Keep the `experiments/` folder next to it so the links work. The wallet experiment had 120 mature shoppers per arm and gained 15.00 percentage points in paid conversion. It held because the 95% interval for the net revenue change was −27.03 to 34.68 CAD per assigned user. The delivery estimate experiment had 100 mature shoppers per arm. It gained 22.00 percentage points in conversion and cleared the revenue floor with a 95% interval of 19.10 to 52.66 CAD per assigned user. Both plans use a floor of −1.00 CAD per assigned user.
+
+For your own run, put the exports and plans in `private/` and choose a new output directory there. Set `snapshot_date` once in the batch file. Add the source experiment ID, inclusive assignment window, follow-up days, column and variant maps, and independent analysis plan path for each experiment. Plan paths are relative to the batch file. Map the experiment column in both exports. If you select a market, map its column in both exports too. Set confidence in the plan. For a revenue guardrail, set the currency and loss floor there too. The batch uses the plan's revenue column for gross sales less refunds. Supply explicit zeros for shoppers with no orders or revenue.
+
+Export both files in the same business timezone. Save CSV as UTF-8, with or without a byte order mark. Headers ignore case and outer spaces. Use ISO dates, ISO timestamps, or dates such as `12/07/2026`. Quote amounts with thousands separators, such as `"1,250.00"`. The example includes six assignments per experiment past its window and too recent for seven days of follow-up.
+
 ### Prepare warehouse exports
 
 The [assignment CSV](../examples/warehouse-assigned.csv) has 2,040 shoppers. The [outcome CSV](../examples/warehouse-7d.csv) has 1,800 rows with paid orders, gross sales and refunds over seven days. The amounts are in CAD. The [saved template](../examples/warehouse-template.json) maps the columns and each export's variant labels. It selects the `ca-address-autofill` experiment in the `CA` market.
@@ -246,9 +268,9 @@ Decisions reported: Rollout criteria met (1), Evidence of a higher rate (1).
 Weekly report saved to output/weekly-report.csv.
 ```
 
-The CSV uses UTF-8 with a BOM and has one row per metric. The headers stay the same across weeks, including when a report omits `batch_note`. Rates are in percent. Rate changes, bounds and floors are in percentage points. Revenue uses the plan's currency per assigned user. `Unavailable` marks a value missing from the source report. `Not used` marks the lower-bound rule for a plain conversion report. In a workbook query, replace those labels with null before converting their columns to numbers. Import `Experiment ID` as text to retain leading zeros.
+The CSV uses UTF-8 with a BOM and has one row per metric. Columns keep the same order. `Batch note` appears when at least one source report supplies a batch note or comes from `weekly-batch`. Rates are in percent. Rate changes, bounds and floors are in percentage points. Revenue uses the plan's currency per assigned user. `Unavailable` marks a value missing from the source report. `Not used` marks the lower-bound rule for a plain conversion report. In a workbook query, replace those labels with null before converting their columns to numbers. Import `Experiment ID` as text to retain leading zeros.
 
-For a compact handoff, choose `--format markdown --output output/weekly-report.md` in the same command. Each run writes one format. The example's Markdown table reads as follows. Rates use percent and rate changes use percentage points. Revenue uses CAD per assigned user. All intervals use 95% confidence.
+For a compact handoff, choose `--format markdown --output output/weekly-report.md` in the same command. Each run writes one format. When a source supplies a batch note, the Markdown lists the notes and links to each HTML report or its saved results JSON. The example's Markdown table reads as follows. Rates use percent and rate changes use percentage points. Revenue uses CAD per assigned user. All intervals use 95% confidence.
 
 | Experiment ID | Snapshot date | Metric | Control (units) | Treatment (units) | Change (interval) | Checks | Overall decision |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- |

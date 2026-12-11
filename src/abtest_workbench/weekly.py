@@ -6,12 +6,14 @@ import csv
 import io
 import json
 import math
+import os
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from html import escape
 from pathlib import Path
 from typing import Sequence
+from urllib.parse import quote
 
 from .report import _joint_metrics
 from .warehouse import parse_export_date
@@ -20,7 +22,7 @@ from .warehouse import parse_export_date
 CSV_HEADERS = (
     "Experiment ID", "Snapshot date", "Metric", "Value unit", "Change unit",
     "Control units", "Treatment units", "Control", "Treatment", "Change", "Confidence (%)",
-    "Lower bound", "Upper bound", "Required lower bound", "Metric check", "Assignment check", "Overall decision",
+    "Lower bound", "Upper bound", "Required lower bound", "Metric check", "Assignment check", "Overall decision", "Batch note",
 )
 
 
@@ -36,6 +38,7 @@ class _Report:
     assignment_check: str
     decision: str
     metrics: list[dict]
+    batch_note: str
 
 
 def _text(value: object, field: str) -> str:
@@ -84,6 +87,13 @@ def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:
             raise ValueError("expected an independent experiment report with schema version 2 or 3")
         primary = result["primary"]
         name = _text(result["metric"], "metric")
+        config = result.get("config")
+        batch_scope = result.get("batch_scope")
+        batch_note = config.get("batch_note") if isinstance(config, dict) else None
+        batch_description = " ".join(
+            _text(value, field) for value, field in ((batch_scope, "batch_scope"), (batch_note, "config.batch_note"))
+            if value is not None
+        )
         alpha = _number(result["alpha"], "alpha")
         if not 0 < alpha < 1:
             raise ValueError("alpha must be between zero and one")
@@ -111,7 +121,7 @@ def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:
         return _Report(
             experiment_id, snapshot, path, _text(result["software_version"], "software_version"), 100 * (1 - alpha),
             _count(primary["n_control"], "primary.n_control"), _count(primary["n_treatment"], "primary.n_treatment"),
-            _assignment_check(result), _text(result["decision"]["status"], "decision.status"), metrics,
+            _assignment_check(result), _text(result["decision"]["status"], "decision.status"), metrics, batch_description,
         )
     except KeyError as error:
         raise ValueError(f"{path}: missing or invalid result field {error.args[0]!r}. Use the original results.json.") from error
@@ -119,21 +129,30 @@ def _read_report(experiment_id: str, snapshot: date, path: Path) -> _Report:
         raise ValueError(f"{path}: invalid report. {error}. Use the original results.json.") from error
 
 
-def _csv_report(reports: list[_Report]) -> str:
+def _csv_report(reports: list[_Report], *, batch: bool = False) -> str:
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(CSV_HEADERS)
+    omitted = set()
+    if not any(report.batch_note for report in reports):
+        omitted.add("Batch note")
+    if batch and not any(metric["floor"] is not None for report in reports for metric in report.metrics):
+        omitted.update(("Required lower bound", "Metric check"))
+    columns = [(index, header) for index, header in enumerate(CSV_HEADERS) if header not in omitted]
+    writer.writerow(header for _, header in columns)
     for report in reports:
         for metric in report.metrics:
             spec = _bound_spec(metric["lower"], metric["floor"], ".10g")
-            writer.writerow([
+            floor, status = ("", "") if batch else ("Not used", metric["status"])
+            if metric["floor"] is not None:
+                floor, status = _amount(metric["floor"], spec), metric["status"]
+            row = [
                 report.experiment_id, report.snapshot.isoformat(), metric["metric"], metric["arm_unit"], metric["difference_unit"],
                 report.control_units, report.treatment_units,
                 *(_amount(metric[key], ".10g") for key in ("control", "treatment", "effect")), f"{report.confidence:.10g}",
                 _amount(metric["lower"], spec), _amount(metric["upper"], spec),
-                "Not used" if metric["floor"] is None else _amount(metric["floor"], spec),
-                metric["status"], report.assignment_check, report.decision,
-            ])
+                floor, status, report.assignment_check, report.decision, report.batch_note,
+            ]
+            writer.writerow(row[index] for index, _ in columns)
     return output.getvalue()
 
 
@@ -156,7 +175,25 @@ def _bound_spec(lower: float | None, floor: float | None, spec: str) -> str:
     return spec
 
 
-def _markdown_report(reports: list[_Report]) -> str:
+def _report_link(report: _Report, output: Path) -> str:
+    html = report.path.with_name("index.html")
+    target = html if html.is_file() else report.path
+    try:
+        relative = Path(os.path.relpath(target, start=output.parent))
+    except ValueError:
+        # Windows cannot express a relative path across drives.
+        href = target.resolve().as_uri()
+    else:
+        href = quote(relative.as_posix())
+    label = "Open report" if target == html else "Open results JSON"
+    return f"[{label}]({href})"
+
+
+def _markdown_report(
+    reports: list[_Report], output: Path, *, batch: bool = False, source_names: Sequence[str] = (),
+) -> str:
+    snapshots = {report.snapshot for report in reports}
+    shared_snapshot = next(iter(snapshots)) if batch and len(snapshots) == 1 else None
     levels = {report.confidence for report in reports}
     currencies = {row["arm_unit"] for report in reports for row in report.metrics if row["arm_unit"] != "Percent"}
     versions = {report.version for report in reports}
@@ -170,15 +207,31 @@ def _markdown_report(reports: list[_Report]) -> str:
         notes.append(f"Intervals use {next(iter(levels)):.10g}% confidence.")
     if len(versions) == 1:
         notes.append(f"Source reports were generated with Workbench {_markdown_text(next(iter(versions)))}.")
-    sources = []
-    for report in reports:
-        source = (Path(report.path.parent.name) / report.path.name) if report.path.is_absolute() else report.path
-        version = f" (Workbench {report.version})" if len(versions) > 1 else ""
-        sources.append(_markdown_text(f"{source.as_posix()}{version}"))
-    notes.append(f"Sources include {', '.join(dict.fromkeys(sources))}.")
+    if shared_snapshot:
+        notes.append(f"Snapshot date {shared_snapshot}.")
+    if source_names:
+        notes.append(f"Input files: {', '.join(_markdown_text(name) for name in source_names)}.")
+    if not batch:
+        sources = []
+        for report in reports:
+            source = (Path(report.path.parent.name) / report.path.name) if report.path.is_absolute() else report.path
+            version = f" (Workbench {report.version})" if len(versions) > 1 else ""
+            sources.append(_markdown_text(f"{source.as_posix()}{version}"))
+        notes.append(f"Sources include {', '.join(dict.fromkeys(sources))}.")
+    if batch or any(report.batch_note for report in reports):
+        notes.append("")
+        for report in reports:
+            date_label = f" ({report.snapshot})" if not shared_snapshot else ""
+            version = f" (Workbench {_markdown_text(report.version)})" if batch and len(versions) > 1 else ""
+            batch_note = f". {_markdown_text(report.batch_note)}" if report.batch_note else ""
+            notes.append(
+                f"- {_markdown_text(report.experiment_id)}{date_label}{version}{batch_note} {_report_link(report, output)}"
+            )
+    date_header = " Snapshot date |" if not shared_snapshot else ""
+    date_divider = " --- |" if not shared_snapshot else ""
     rows = [
-        "| Experiment ID | Snapshot date | Metric | Control (units) | Treatment (units) | Change (interval) | Checks | Overall decision |",
-        "| --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+        f"| Experiment ID |{date_header} Metric | Control (units) | Treatment (units) | Change (interval) | Checks | Overall decision |",
+        f"| --- |{date_divider} --- | ---: | ---: | ---: | --- | --- |",
     ]
     for report in reports:
         for metric in report.metrics:
@@ -193,19 +246,22 @@ def _markdown_report(reports: list[_Report]) -> str:
                 interval = f"{level}{_amount(lower, spec)} to {_amount(upper, spec)}"
             checks = report.assignment_check
             if floor is not None:
-                checks = f"{metric['status']} (lower bound > {_amount(floor, spec)}). {checks}"
-            cells = [
-                report.experiment_id, report.snapshot.isoformat(), name,
+                rule = "needs lower bound" if batch else "lower bound"
+                checks = f"{metric['status']} ({rule} > {_amount(floor, spec)}). {checks}"
+            cells = [report.experiment_id]
+            if not shared_snapshot:
+                cells.append(report.snapshot.isoformat())
+            cells.extend([
+                name,
                 f"{_amount(metric['control'])} ({report.control_units:,})",
                 f"{_amount(metric['treatment'])} ({report.treatment_units:,})",
                 f"{_amount(metric['effect'], '+.2f')} ({interval})", checks, report.decision,
-            ]
+            ])
             rows.append("| " + " | ".join(_markdown_text(cell) for cell in cells) + " |")
     return "\n".join([*notes, "", *rows, ""])
 
 
-def write_weekly_report(entries: Sequence[Sequence[str]], output: Path, format_name: str) -> tuple[Counter[str], int]:
-    """Write one metric per row using the conclusions saved in results.json."""
+def _read_reports(entries: Sequence[Sequence[str]]) -> list[_Report]:
     reports = []
     seen = set()
     for index, (experiment_id, raw_date, filename) in enumerate(entries, start=1):
@@ -220,12 +276,13 @@ def write_weekly_report(entries: Sequence[Sequence[str]], output: Path, format_n
             raise ValueError(f"{path}: duplicate report for {experiment_id} on {snapshot}. Keep one results.json per experiment and date.")
         seen.add(key)
         reports.append(_read_report(experiment_id, snapshot, path))
+    return reports
 
-    markdown = format_name == "markdown"
-    payload = _markdown_report(reports) if markdown else _csv_report(reports)
+
+def _write_report(output: Path, payload: str, encoding: str) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
-        file = output.open("x", encoding="utf-8" if markdown else "utf-8-sig", newline="")
+        file = output.open("x", encoding=encoding, newline="")
     except FileExistsError as error:
         raise ValueError(f"{output} already exists. Choose a new path for --output.") from error
     try:
@@ -234,4 +291,33 @@ def write_weekly_report(entries: Sequence[Sequence[str]], output: Path, format_n
     except OSError:
         output.unlink(missing_ok=True)
         raise
+
+
+def _report_totals(reports: list[_Report]) -> tuple[Counter[str], int]:
     return Counter(report.decision for report in reports), sum(len(report.metrics) for report in reports)
+
+
+def write_weekly_report(entries: Sequence[Sequence[str]], output: Path, format_name: str) -> tuple[Counter[str], int]:
+    """Write one metric per row using the conclusions saved in results.json."""
+    reports = _read_reports(entries)
+    if format_name == "markdown":
+        _write_report(output, _markdown_report(reports, output), "utf-8")
+    else:
+        _write_report(output, _csv_report(reports), "utf-8-sig")
+    return _report_totals(reports)
+
+
+def write_weekly_reports(
+    entries: Sequence[Sequence[str]], csv_output: Path, markdown_output: Path,
+    *, source_names: Sequence[str] = (),
+) -> tuple[Counter[str], int]:
+    """Write both formats from the same saved results."""
+    reports = _read_reports(entries)
+    markdown = _markdown_report(reports, markdown_output, batch=True, source_names=source_names)
+    _write_report(csv_output, _csv_report(reports, batch=True), "utf-8-sig")
+    try:
+        _write_report(markdown_output, markdown, "utf-8")
+    except (OSError, ValueError):
+        csv_output.unlink()
+        raise
+    return _report_totals(reports)

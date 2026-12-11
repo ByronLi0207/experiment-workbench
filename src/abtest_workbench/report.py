@@ -177,18 +177,28 @@ def _joint_method_note(result: dict) -> str:
     return note
 
 
+def _batch_note(result: dict) -> Optional[str]:
+    scope = result.get("batch_scope")
+    note = result["config"].get("batch_note")
+    if scope and note:
+        return f"{scope} {note}"
+    return scope or note
+
+
 def _write_metric_csv(result: dict, path: Path) -> None:
+    experiment_id = result.get("experiment_id")
     headers = [
-        "Experiment", "Metric", "Arm value unit", "Difference unit",
+        "Experiment ID" if experiment_id is not None else "Experiment", "Metric", "Arm value unit", "Difference unit",
         "Control", "Treatment", "Difference", "Confidence level (%)", "Lower bound", "Upper bound",
         "Required lower bound", "Check", "Batch note", "Overall decision",
     ]
     rows = [
         [
-            result["experiment"], metric["metric"], metric["arm_unit"], metric["difference_unit"],
+            experiment_id if experiment_id is not None else result["experiment"],
+            metric["metric"], metric["arm_unit"], metric["difference_unit"],
             metric["control"], metric["treatment"], metric["effect"], 100 * (1 - result["alpha"]),
             metric["lower"], metric["upper"], metric["floor"], metric["status"],
-            result["config"].get("batch_note"), result["decision"]["status"],
+            _batch_note(result), result["decision"]["status"],
         ]
         for metric in _joint_metrics(result)
     ]
@@ -488,7 +498,7 @@ def write_html(result: dict, path: Path, trace_chart: Optional[Path] = None) -> 
         header_label = "Internal paired analysis"
         disclosure = INTERNAL_WARNING
     disclosure_html = f'<p class="note">{escape(disclosure)}</p>' if disclosure else ""
-    batch_note = result["config"].get("batch_note")
+    batch_note = _batch_note(result)
     batch_html = f"<p>{escape(batch_note)}</p>" if batch_note else ""
     if "revenue_guardrail" in result:
         readout = (
@@ -643,7 +653,7 @@ def write_pdf(result: dict, path: Path) -> None:
         canvas.drawString(document.leftMargin + frame_padding, 20, f"Experiment summary · page {document.page}")
 
     story = [paragraph(title, "title"), paragraph(result["metric"], "deck")]
-    batch_note = result["config"].get("batch_note")
+    batch_note = _batch_note(result)
     if batch_note:
         story += [paragraph(batch_note, "small")]
     story.extend([paragraph(decision_heading(result), "section"), paragraph(_decision_detail(result))])

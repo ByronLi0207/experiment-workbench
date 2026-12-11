@@ -103,7 +103,7 @@ def _column_map(value: object, location: str, required: set[str], optional: set[
     return _ColumnMap(columns, variants)
 
 
-def _read_template(path: Path) -> _Template:
+def _read_export_json(path: Path, kind: str) -> object:
     def unique_fields(pairs: list) -> dict:
         fields: dict = {}
         for name, value in pairs:
@@ -113,43 +113,46 @@ def _read_template(path: Path) -> _Template:
         return fields
 
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
     except json.JSONDecodeError as error:
-        raise ValueError(f"{path.name}: invalid JSON at line {error.lineno}, column {error.colno}. Fix the template syntax.") from error
+        raise ValueError(f"{path.name}: invalid JSON at line {error.lineno}, column {error.colno}. Fix the {kind} syntax.") from error
     except UnicodeDecodeError as error:
-        raise ValueError(f"{path.name}: save the JSON template in UTF-8.") from error
-    fields = _fields(value, path.name, {
+        raise ValueError(f"{path.name}: save the JSON {kind} in UTF-8.") from error
+
+
+def _parse_template(value: object, location: str) -> _Template:
+    fields = _fields(value, location, {
         "experiment_id", "window_start", "window_end", "snapshot_date", "follow_up_days",
         "net_sales_column", "assignments", "outcomes",
     }, {"market"})
-    scope = {"experiment_id": _text(fields["experiment_id"], f"{path.name}: experiment_id")}
+    scope = {"experiment_id": _text(fields["experiment_id"], f"{location}: experiment_id")}
     if "market" in fields:
-        scope["market"] = _text(fields["market"], f"{path.name}: market")
+        scope["market"] = _text(fields["market"], f"{location}: market")
 
     dates = {}
     for name in ("window_start", "window_end", "snapshot_date"):
-        location = f"{path.name}: {name}"
-        value = _text(fields[name], location)
+        field = f"{location}: {name}"
+        value = _text(fields[name], field)
         try:
             dates[name] = parse_export_date(value)
         except ValueError as error:
-            raise ValueError(f"{location}: {error}") from error
+            raise ValueError(f"{field}: {error}") from error
     if dates["window_start"] > dates["window_end"]:
-        raise ValueError(f"{path.name}: window_end must be on or after window_start.")
+        raise ValueError(f"{location}: window_end must be on or after window_start.")
     follow_up = fields["follow_up_days"]
     if type(follow_up) is not int or follow_up < 1:
-        raise ValueError(f"{path.name}: follow_up_days must be a positive integer.")
-    revenue_column = _text(fields["net_sales_column"], f"{path.name}: net_sales_column")
+        raise ValueError(f"{location}: follow_up_days must be a positive integer.")
+    revenue_column = _text(fields["net_sales_column"], f"{location}: net_sales_column")
     try:
         RevenueGuardrail(revenue_column, 0)
     except ValueError as error:
-        raise ValueError(f"{path.name}: net_sales_column: {error}") from error
+        raise ValueError(f"{location}: net_sales_column: {error}") from error
     assignments = _column_map(
-        fields["assignments"], f"{path.name}: assignments",
+        fields["assignments"], f"{location}: assignments",
         {"unit_id", "variant", "assigned_at"} | scope.keys(), {"market"},
     )
     outcomes = _column_map(
-        fields["outcomes"], f"{path.name}: outcomes",
+        fields["outcomes"], f"{location}: outcomes",
         {"unit_id", "variant", "snapshot_date", "orders", "gross_sales", "refunds"}, {"experiment_id", "market"},
     )
     return _Template(
@@ -265,7 +268,11 @@ def _write_bundle(
 
 def prepare_exports(assignments: Path, outcomes: Path, template: Path, output: Path) -> ExportSummary:
     """Write analysis-ready inputs and count the cohort and observable differences."""
-    plan = _read_template(template)
+    plan = _parse_template(_read_export_json(template, "template"), template.name)
+    return _prepare_exports(assignments, outcomes, plan, output)
+
+
+def _prepare_exports(assignments: Path, outcomes: Path, plan: _Template, output: Path) -> ExportSummary:
     assignment_columns = plan.assignments.columns
     ledger: dict[str, str] = {}
     seen_assignments: set[str] = set()
