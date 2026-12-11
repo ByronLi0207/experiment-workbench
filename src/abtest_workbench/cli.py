@@ -58,6 +58,10 @@ def _parser() -> argparse.ArgumentParser:
     custom.add_argument("--config", type=Path, help="JSON analysis plan (omit for exploratory estimates at alpha 0.05)")
     custom.add_argument("--outcome-column", help="column with the binary outcome (default outcome)")
     custom.add_argument("--assignments", type=Path, help="unfiltered unit_id,arm assignment ledger for independent mode")
+    custom.add_argument("--assignment-unit-column", help="ID header in --assignments (default unit_id)")
+    custom.add_argument("--assignment-arm-column", help="arm header in --assignments (default arm)")
+    custom.add_argument("--assignment-control-label", help="control arm value in --assignments (pair with the treatment label)")
+    custom.add_argument("--assignment-treatment-label", help="treatment arm value in --assignments (pair with the control label)")
     custom.add_argument("--pair-roster", type=Path, help="predeclared unit_id,arm,pair_order roster for paired mode")
     custom.add_argument(
         "--include-pair-trace", action="store_true",
@@ -318,6 +322,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = _demo(args)
         else:
             config = read_config(args.config) if args.config is not None else None
+            assignment_options = {
+                "unit_column": args.assignment_unit_column, "arm_column": args.assignment_arm_column,
+                "control_label": args.assignment_control_label, "treatment_label": args.assignment_treatment_label,
+            }
+            if args.assignments is None and any(value is not None for value in assignment_options.values()):
+                raise ValueError("Assignment column and label options require --assignments")
             if config is None and (args.pair_roster is not None or args.include_pair_trace):
                 raise ValueError("--pair-roster and --include-pair-trace require --config with a randomized_pairs plan")
             guardrail = config.revenue_guardrail if config is not None else None
@@ -344,7 +354,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             assignments = None
             if args.assignments is not None:
                 assignments, provenance["assignment_sha256"] = load_assignment_csv(
-                    args.assignments, duplicates=assignment_duplicates,
+                    args.assignments, duplicates=assignment_duplicates, **assignment_options,
                 )
             roster = None
             if args.pair_roster is not None:

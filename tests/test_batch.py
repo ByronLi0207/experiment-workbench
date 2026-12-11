@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import runpy
 import shutil
 from datetime import date, datetime
 from pathlib import Path
@@ -343,6 +344,23 @@ def test_conversion_only_batch_reads_training_counts_without_finance_columns(tmp
     assert row["Metric"] == "7-day training completion"
     assert tuple(float(row[key]) for key in ("Control", "Treatment", "Change")) == pytest.approx((30, 70, 40))
     assert row["Assignment check"] == "IDs and arms matched"
+
+
+def test_weekly_batch_preserves_day_first_cohort_and_snapshot(tmp_path):
+    example = runpy.run_path(str(EXAMPLE.parent / "weekly-subscriptions.py"))
+    example["write_example"](tmp_path)
+
+    output = tmp_path / "week"
+    assert main(_command(tmp_path, output)) == 0
+    starts, revenue = _rows(output / "weekly.csv")
+    assert starts["Metric"] == "7-day paid starts"
+    assert [float(starts[key]) for key in ("Control", "Treatment", "Change")] == pytest.approx(
+        [20, 100 / 3, 40 / 3],
+    )
+    assert [starts["Control units"], starts["Treatment units"]] == ["120", "120"]
+    assert starts["Assignment check"] == "IDs and arms matched"
+    assert float(revenue["Change"]) == pytest.approx((16 * 1299 - 349) / 12000)
+    assert revenue["Overall decision"] == "Rollout criteria met"
 
 
 def test_bad_second_export_row_leaves_no_partial_batch(tmp_path, capsys):

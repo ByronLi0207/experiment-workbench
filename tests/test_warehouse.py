@@ -205,6 +205,48 @@ def test_day_first_csv_date_error_tells_user_to_export_iso_dates(tmp_path):
     assert "Convert day/month/year dates to YYYY-MM-DD" in message
 
 
+def test_day_first_format_is_local_to_its_mapped_column(tmp_path):
+    assignments, outcomes, template = inputs(tmp_path)
+    assigned_header, assignment, *_ = read_csv(assignments)
+    outcome_header, _, _, outcome, *_ = read_csv(outcomes)
+    assignment[0] = outcome[0] = "reader-é"
+    assignment[3] = "16/11/2026"
+    write_csv(assignments, [*assigned_header, "assigned_at"], [[*assignment, "24/11/2026"]])
+    write_csv(outcomes, outcome_header, [outcome])  # The snapshot is still 11/30/2026.
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["assignments"]["date_format"] = "day-first"
+    template.write_text(json.dumps(fields), encoding="utf-8-sig")
+
+    output = tmp_path / "prepared"
+    summary = prepare_exports(assignments, outcomes, template, output)
+    assert (summary.included, summary.matched_outcomes) == (1, 1)
+    assert read_csv(output / "ledger.csv") == [["unit_id", "arm"], ["reader-é", "control"]]
+
+
+@pytest.mark.parametrize("snapshot", ["", "12/31/2026", "31/11/2026"])
+def test_day_first_snapshot_rejects_bad_dates_without_publishing(tmp_path, snapshot):
+    assignments, outcomes, template = inputs(tmp_path)
+    header, _, _, row, *_ = read_csv(outcomes)
+    row[2] = snapshot
+    write_csv(outcomes, header, [row])
+    fields = json.loads(template.read_text(encoding="utf-8-sig"))
+    fields["outcomes"]["date_format"] = "day-first"
+    template.write_text(json.dumps(fields), encoding="utf-8")
+
+    output = tmp_path / "prepared"
+    expected = "warehouse-outcomes.csv: CSV line 2, column snapshot pt: Enter a valid day-first date"
+    with pytest.raises(ValueError, match=expected):
+        prepare_exports(assignments, outcomes, template, output)
+    assert not output.exists()
+
+
+def test_day_first_format_accepts_iso_dates_and_validates_calendar():
+    assert parse_export_date("2024-02-29T23:30:00-08:00", day_first=True) == date(2024, 2, 29)
+    assert parse_export_date("29/02/2024", day_first=True) == date(2024, 2, 29)
+    with pytest.raises(ValueError, match="Enter a valid day-first date"):
+        parse_export_date("29/02/2026", day_first=True)
+
+
 def test_blank_order_count_distinguishes_unknown_from_confirmed_zero(tmp_path):
     assignments, metrics, template = inputs(tmp_path)
     header, _, _, row, *_ = read_csv(metrics)

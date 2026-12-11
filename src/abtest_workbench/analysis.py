@@ -320,22 +320,38 @@ def _is_arm_label(text: str) -> bool:
 @dataclass
 class _ArmLabels:
     control: str
+    treatment: Optional[str] = None
     source: dict[str, str] = field(default_factory=dict, init=False)
+    explicit_labels: dict[str, str] = field(default_factory=dict, init=False)
     first_treatment_line: Optional[int] = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         label = self.control.strip()
         if not _is_arm_label(label):
-            raise ValueError("--control-label must be a nonempty label on one line")
-        self.control = normalize("NFC", label).casefold()
+            flag = "--control-label" if self.treatment is None else "--assignment-control-label"
+            raise ValueError(f"{flag} must be a nonempty label on one line")
+        control = normalize("NFC", label)
+        self.control = control.casefold()
+        if self.treatment is not None:
+            label = self.treatment.strip()
+            if not _is_arm_label(label):
+                raise ValueError("--assignment-treatment-label must be a nonempty label on one line")
+            treatment = normalize("NFC", label)
+            if treatment.casefold() == self.control:
+                raise ValueError("Choose distinct --assignment-control-label and --assignment-treatment-label values")
+            self.explicit_labels = {self.control: control, treatment.casefold(): treatment}
 
     def classify(self, label: str, path: Path, line: int, column: str) -> int:
         if not _is_arm_label(label):
             raise _csv_error(path, line, column, "restore a nonempty, single-line arm label from the source export")
         normalized = normalize("NFC", label)
         name = normalized.casefold()
+        if self.explicit_labels and name not in self.explicit_labels:
+            raise _csv_error(
+                path, line, column, "expected --assignment-control-label or --assignment-treatment-label",
+            )
         arm = "control" if name == self.control else "treatment"
-        first = self.source.setdefault(arm, label)
+        first = self.explicit_labels.get(name, self.source.get(arm, label))
         if first != label:
             first_normalized = normalize("NFC", first)
             if first_normalized.casefold() != name:
@@ -347,10 +363,15 @@ class _ArmLabels:
             if first_normalized.lower() != normalized.lower() and (
                 [char.casefold() for char in first_normalized] != [char.casefold() for char in normalized]
             ):
+                advice = (
+                    "Use the source spelling in the assignment label options."
+                    if self.explicit_labels else "Give each arm a distinct label in the export."
+                )
                 raise _csv_error(
                     path, line, column, f"arm labels {first!r} and {label!r} have the same case-insensitive spelling. "
-                    "Give each arm a distinct label in the export.",
+                    f"{advice}",
                 )
+        self.source.setdefault(arm, label)
         if arm == "treatment" and self.first_treatment_line is None:
             self.first_treatment_line = line
         return int(arm == "treatment")
@@ -431,13 +452,37 @@ def _assignment_row(
 
 def load_assignment_csv(
     path: Path, *, duplicates: Optional[dict[str, ValueError]] = None,
+    unit_column: Optional[str] = None, arm_column: Optional[str] = None,
+    control_label: Optional[str] = None, treatment_label: Optional[str] = None,
 ) -> tuple[AssignmentRows, str]:
     """Return unique assigned units before outcome filtering and a source digest."""
-    payload, _, rows = _input_csv(path, {"unit_id", "arm"})
+    if (control_label is None) != (treatment_label is None):
+        raise ValueError("Use --assignment-control-label and --assignment-treatment-label together")
+    labels = None if control_label is None else _ArmLabels(control_label, treatment_label)
+    columns = {"unit_id": "unit_id", "arm": "arm"}
+    if unit_column is None and arm_column is None:
+        payload, _, rows = _input_csv(path, set(columns.values()))
+    else:
+        for role, override, flag in (
+            ("unit_id", unit_column, "--assignment-unit-column"),
+            ("arm", arm_column, "--assignment-arm-column"),
+        ):
+            if override is not None:
+                column = override.strip().casefold()
+                if not column:
+                    raise ValueError(f"{flag} must name a nonempty header in the assignment export")
+                columns[role] = column
+        if columns["unit_id"] == columns["arm"]:
+            raise ValueError("Choose separate assignment headers with --assignment-unit-column and --assignment-arm-column")
+        payload, header, rows = _input_csv(
+            path, set(columns.values()),
+            missing_header_help="Use --assignment-unit-column and --assignment-arm-column to select existing headers.",
+        )
+        columns = {role: header.columns[name] for role, name in columns.items()}
     seen_ids: set[str] = set()
     unit_ids, assignments = [], []
     for line, row in rows:
-        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates)
+        unit_id, arm = _assignment_row(row, path, line, seen_ids, duplicates, columns=columns, labels=labels)
         unit_ids.append(unit_id)
         assignments.append(arm)
     if not unit_ids:

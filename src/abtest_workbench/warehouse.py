@@ -31,6 +31,7 @@ class ExportSummary:
 class _ColumnMap:
     columns: dict[str, str]
     variants: dict[str, str]
+    day_first: bool
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class _Template:
     outcomes: _ColumnMap
 
 
-def parse_export_date(text: str) -> date:
+def parse_export_date(text: str, *, day_first: bool = False) -> date:
     """Read the calendar date as written in a business export."""
     value = text.strip()
     if re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])", value):
@@ -54,6 +55,13 @@ def parse_export_date(text: str) -> date:
             return datetime.fromisoformat(iso).date()
         except ValueError:
             pass
+    if day_first:
+        try:
+            return datetime.strptime(value, "%d/%m/%Y").date()
+        except ValueError:
+            raise ValueError(
+                "Enter a valid day-first date such as 28/11/2026 or an ISO date such as 2026-11-28."
+            ) from None
     for pattern in ("%m/%d/%Y", "%Y/%m/%d", "%m-%d-%Y", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M"):
         try:
             return datetime.strptime(value, pattern).date()
@@ -84,10 +92,13 @@ def _text(value: object, location: str) -> str:
 
 
 def _column_map(value: object, location: str, required: set[str], optional: set[str]) -> _ColumnMap:
-    fields = _fields(value, location, required | {"variants"}, optional)
+    fields = _fields(value, location, required | {"variants"}, optional | {"date_format"})
+    day_first = "date_format" in fields
+    if day_first and fields["date_format"] != "day-first":
+        raise ValueError(f'{location}.date_format: use "day-first" for DD/MM/YYYY dates.')
     columns = {
         name: _text(column, f"{location}.{name}").casefold()
-        for name, column in fields.items() if name != "variants"
+        for name, column in fields.items() if name not in {"variants", "date_format"}
     }
     if len(set(columns.values())) != len(columns):
         raise ValueError(f"{location}: map each field to a different CSV column.")
@@ -103,7 +114,7 @@ def _column_map(value: object, location: str, required: set[str], optional: set[
         variants[code] = target
     if set(variants.values()) != {"control", "treatment"}:
         raise ValueError(f"{location}.variants: map at least one code to each of control and treatment.")
-    return _ColumnMap(columns, variants)
+    return _ColumnMap(columns, variants, day_first)
 
 
 def _read_export_json(path: Path, kind: str) -> object:
@@ -193,9 +204,9 @@ def _scoped_rows(path: Path, mapping: _ColumnMap, scope: dict[str, str]) -> Iter
             yield line, row
 
 
-def _date_value(value: str, path: Path, line: int, column: str) -> date:
+def _date_value(value: str, path: Path, line: int, column: str, *, day_first: bool) -> date:
     try:
-        return parse_export_date(value)
+        return parse_export_date(value, day_first=day_first)
     except ValueError as error:
         raise _csv_error(path, line, column, str(error)) from error
 
@@ -305,7 +316,9 @@ def _prepare_exports(assignments: Path, outcomes: Path, plan: _Template, output:
         if key in seen_assignments:
             raise _csv_error(assignments, line, assignment_columns["unit_id"], "duplicate ID. Keep one assignment per unit.")
         seen_assignments.add(key)
-        assigned = _date_value(row["assigned_at"], assignments, line, assignment_columns["assigned_at"])
+        assigned = _date_value(
+            row["assigned_at"], assignments, line, assignment_columns["assigned_at"], day_first=plan.assignments.day_first,
+        )
         in_window = plan.start <= assigned <= plan.end
         mature = (plan.snapshot - assigned).days >= plan.follow_up_days
         outside += not in_window
@@ -321,7 +334,9 @@ def _prepare_exports(assignments: Path, outcomes: Path, plan: _Template, output:
     seen_outcomes: set[str] = set()
     matched = unexpected = arm_mismatches = 0
     for line, row in _scoped_rows(outcomes, plan.outcomes, plan.scope):
-        snapshot = _date_value(row["snapshot_date"], outcomes, line, outcome_columns["snapshot_date"])
+        snapshot = _date_value(
+            row["snapshot_date"], outcomes, line, outcome_columns["snapshot_date"], day_first=plan.outcomes.day_first,
+        )
         if snapshot != plan.snapshot:
             continue
         key = _unit_id(row["unit_id"], outcomes, line, outcome_columns["unit_id"])

@@ -85,7 +85,7 @@ abtest-workbench analyze \
 
 For an ad-hoc readout, omit `--config`. The report says “No pre-registered plan” and labels the two-sided 0.05-alpha estimates as exploratory. Use a pre-registered plan for a fixed-horizon decision and allocation check.
 
-Both analysis commands take `--unit-column`, `--arm-column`, `--outcome-column`, and `--control-label` for the outcome export. Without a column flag, exact default headers take priority over aliases such as `User ID`, `Variant`, and, for binary outcomes, `Converted`. If several aliases match, use the column flag to choose one. With two arms, the other label is treatment. Keep separate assignment ledgers and pair rosters in the documented format.
+Both analysis commands take `--unit-column`, `--arm-column`, `--outcome-column`, and `--control-label` for the outcome export. Without a column flag, exact default headers take priority over aliases such as `User ID`, `Variant`, and, for binary outcomes, `Converted`. If several aliases match, use the column flag to choose one. With two arms, the other label is treatment.
 
 This platform export has `user_id,variant,converted,revenue`, with `Control` and `Variant A` as its arm labels.
 
@@ -105,6 +105,29 @@ Open private/platform-conversion/index.html to review the result and assignment 
 For an independent test, `--assignments` takes the original list of all assigned
 units. Give each unit's ID (`unit_id`) and group (`arm`) in the CSV. The report
 calls this list the assignment ledger.
+
+For a binary `analyze` run, use `--assignment-unit-column` and `--assignment-arm-column` to select existing ledger headers, independently of the outcome headers. If the ledger uses custom arm codes, supply both `--assignment-control-label` and `--assignment-treatment-label` using the source spellings.
+
+The [library-card example](../examples/library-card.py) uses two exports with different headers and arm codes but the same session IDs.
+
+```sh
+python3 examples/library-card.py
+abtest-workbench plan --baseline .30 --lift .25 --experiment 'Online library card form' \
+  --metric 'Card issued within seven days' --config-output private/library-card/plan.json
+abtest-workbench analyze --input private/library-card/outcomes.csv \
+  --config private/library-card/plan.json --unit-column 'Application Session' \
+  --arm-column 'Form Variant' --outcome-column 'Card Issued' --control-label 'Current form' \
+  --assignments private/library-card/assignments.csv --assignment-unit-column 'Experiment Session' \
+  --assignment-arm-column 'Allocation Bucket' --assignment-control-label A --assignment-treatment-label B \
+  --reconciliation-output private/library-card/differences.csv --output private/library-card/report
+```
+
+```text
+Evidence of a higher rate: +29.02 pp observed lift
+CSV columns used: unit_id='Application Session', arm='Form Variant', outcome='Card Issued'.
+Open private/library-card/report/index.html to review the result and assignment checks.
+No assignment differences found. No reconciliation CSV was written.
+```
 
 The report checks the group counts against the planned split. It flags a sample
 ratio mismatch (SRM) when a gap that large would be unusual by chance. It also
@@ -227,7 +250,26 @@ Open `weekly.csv` in Excel and use `weekly.md` for the meeting. The Markdown lis
 
 For your own run, put the exports and plans in `private/` and choose a new output directory there. Set `snapshot_date` once in the batch file. Add the source experiment ID, inclusive assignment window, follow-up days, column and variant maps, and independent analysis plan path for each experiment. Plan paths are relative to the batch file. Use the source headers in each column map. Map the experiment column in both exports. If you select a market, map its column in both exports too. Map `orders` to a nonnegative event count per assigned unit. Any positive count is a conversion. A conversion-only batch entry can omit both `gross_sales` and `refunds`. Set confidence in the plan. For a revenue guardrail, map both amounts and set the currency and loss floor in the plan. The batch uses the plan's revenue column for gross sales less refunds. Enter zero for confirmed zero activity. For an unknown outcome, keep the assignment and omit the outcome row until it is resolved.
 
-Export both files in the same business timezone. Save CSV as UTF-8, with or without a byte order mark. Headers ignore case and outer spaces. Use ISO dates (`YYYY-MM-DD`) or ISO timestamps. Slash dates with the year last use U.S. order, so convert day/month/year dates such as `07/12/2026` to ISO (`2026-12-07`) before export. Quote amounts with thousands separators, such as `"1,250.00"`. The example includes six assignments per experiment past its window and too recent for seven days of follow-up.
+Export both files in the same business timezone. Save CSV as UTF-8, with or without a byte order mark. Headers ignore case and outer spaces. Use ISO dates (`YYYY-MM-DD`) or ISO timestamps. Slash dates with the year last use U.S. order by default. See [day-first exports](#read-day-first-subscription-exports) for `DD/MM/YYYY`. Quote amounts with thousands separators, such as `"1,250.00"`. The example includes six assignments per experiment past its window and too recent for seven days of follow-up.
+
+### Read day-first subscription exports
+
+Add `"date_format": "day-first"` to each `assignments` or `outcomes` map whose date column contains `DD/MM/YYYY`. ISO dates and timestamps still work in those columns, and the dates you declare in the batch or template can stay in ISO format.
+
+```sh
+python3 examples/weekly-subscriptions.py
+abtest-workbench weekly-batch --assignments private/subscriptions/assignments.csv \
+  --outcomes private/subscriptions/outcomes.csv --batch private/subscriptions/weekly.json \
+  --output output/weekly-subscriptions
+```
+
+```text
+Decisions reported: Rollout criteria met (1).
+Weekly report ready: 2 metrics from 1 report.
+Reports saved to output/weekly-subscriptions (weekly.csv and weekly.md).
+```
+
+The synthetic paywall test reached 20.00% and 33.33% paid starts, a change of +13.33 percentage points, and gained £1.70 net revenue per assigned visitor.
 
 ### Report weekly training completions
 
@@ -296,7 +338,7 @@ Found 240 not yet mature and 240 outside the frozen window.
 Exports saved to output/warehouse-normalized/ledger.csv and output/warehouse-normalized/metrics.csv.
 ```
 
-The template freezes November 16–22, 2026, inclusive, with a November 30 snapshot and seven calendar days of follow-up. Export both files in the same business timezone (PT here). The command uses the local date as written. Use ISO dates or ISO timestamps, and convert day/month/year dates to `YYYY-MM-DD` because year-last slash dates use U.S. order. CSV headers and variant labels ignore case and outer spaces. Save the files as UTF-8, use a decimal point and quote values with commas such as `"1,250.00"`.
+The template freezes November 16–22, 2026, inclusive, with a November 30 snapshot and seven calendar days of follow-up. Export both files in the same business timezone (PT here). The command uses the local date as written. Use ISO dates, ISO timestamps, or [configure day-first dates](#read-day-first-subscription-exports) in the template's column maps. CSV headers and variant labels ignore case and outer spaces. Save the files as UTF-8, use a decimal point and quote values with commas such as `"1,250.00"`.
 
 The command counts immature and out-of-window assignments within the selected experiment and market. Those counts can overlap. In this example the same 240 shoppers joined November 25–27, after the window and too recently for the snapshot. `ledger.csv` contains every mature assignment within the window. `metrics.csv` keeps the customer key as `unit_id`, maps a positive paid-order count to `outcome=1` and subtracts refunds from gross sales. Enter zero for confirmed zero activity. For an unknown outcome, keep the assignment and omit the outcome row.
 
@@ -427,6 +469,22 @@ CSV columns used: unit_id='unit_id', arm='arm', outcome='net_revenue'.
 The arm means and the treatment-minus-control difference use the original metric units. The CSV needs `unit_id`, `arm`, and a numeric metric column. The default metric column is `outcome`. Welch inference requires at least two units per arm and variation in at least one arm. Use `--details` for the full result as JSON.
 
 By default, commas group thousands and a point marks decimals, as in the quoted CSV values `"1,250"` and `"1,250.5"`. Use `--number-format decimal-comma` for exports with values like `"1.250,00"`.
+
+The same option reads quoted values with a no-break space (U+00A0) or narrow no-break space (U+202F) between thousands groups, as in `"1 250,50"`. Use a single grouping character per value.
+
+```sh
+abtest-workbench analyze-continuous --input examples/sealing-cycle.csv \
+  --unit-column 'Run ID' --arm-column Recipe --metric-column 'Seal cycle (ms)' \
+  --control-label Standard --number-format decimal-comma
+```
+
+```text
+Estimated average difference in seal cycle (ms): -65.02 (treatment minus control).
+Mean was 1257 in control and 1192 in treatment.
+95% confidence interval: -84.47 to -45.57.
+Analyzed 12 control and 12 treatment rows. Use --details for JSON.
+CSV columns used: unit_id='Run ID', arm='Recipe', outcome='Seal cycle (ms)'.
+```
 
 Select `revenue` from the same platform export to read dollar values directly, including `$12.50`, `"$1,234.00"`, and accounting negatives such as `"($1,234.00)"`. Percentages in a numeric outcome are read as fractions (`12.5%` becomes `0.125`).
 

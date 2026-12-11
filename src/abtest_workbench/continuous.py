@@ -47,6 +47,11 @@ def _metric_value(
         normalized = normalized.replace("$", "", 1)
     elif percentage:
         normalized = normalized[:-1].rstrip()
+    # In decimal-comma mode an existing comma already represents a grouping period.
+    if decimal_comma and "," not in normalized:
+        grouping_spaces = [space for space in ("\u00a0", "\u202f") if space in normalized]
+        if len(grouping_spaces) == 1:
+            normalized = normalized.replace(grouping_spaces[0], ",")
     if _NUMBER.fullmatch(normalized):
         try:
             amount = Decimal(normalized.replace(",", ""))
@@ -72,6 +77,7 @@ def _metric_value(
     )
     if decimal_comma:
         message += 'Use a decimal comma and quote values with commas, as in "1.250,00".'
+        message += " Group with periods, no-break spaces, or narrow no-break spaces. Use one kind per value."
     else:
         message += 'Use a decimal point and quote values with commas, as in "1,250.00".'
         if suggest_number_format:

@@ -106,6 +106,45 @@ def test_explicit_decimal_comma_reads_fractional_values(tmp_path, capsys):
     assert json.loads(output.out)["effect"] == 1.25
 
 
+@pytest.mark.parametrize("separator", ["\u202f", "\u00a0"], ids=["narrow-no-break", "no-break"])
+def test_decimal_comma_accepts_french_thousands_groups(tmp_path, capsys, separator):
+    csv_text = (
+        "\ufeffunit_id,arm,Seal cycle (ms),outcome\r\n"
+        f'c1,control,"1{separator}250,50",0\r\n'
+        f'c2,control,"1{separator}270,50",0\r\n'
+        f't1,treatment,"1{separator}190,25",0\r\n'
+        f't2,treatment,"1{separator}210,25",0\r\n'
+    )
+    code, output = run_analysis(
+        tmp_path, capsys, csv_text, "--metric-column", "Seal cycle (ms)", "--number-format", "decimal-comma",
+    )
+    assert code == 0, output.err
+    result = json.loads(output.out)
+    assert result["input_columns"]["outcome"] == "Seal cycle (ms)"
+    assert_welch(result, [1250.50, 1270.50], [1190.25, 1210.25], .05)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1.234\u202f567,89", "1\u00a0234\u202f567,89", "1\u202f23,45", "1\u202f,25", "1 234,56"],
+    ids=["mixed-dot", "mixed-spaces", "short-group", "missing-group", "ordinary-space"],
+)
+def test_decimal_comma_rejects_invalid_space_grouping(tmp_path, capsys, value):
+    csv_text = f'unit_id,arm,outcome\nc1,control,"{value}"\nc2,control,1\nt1,treatment,2\nt2,treatment,3\n'
+    code, output = run_analysis(tmp_path, capsys, csv_text, "--number-format", "decimal-comma")
+    assert code == 2
+    assert output.out == ""
+    assert "CSV line 2, column outcome: expected a finite number" in output.err
+
+
+def test_french_space_grouping_requires_explicit_decimal_comma(tmp_path, capsys):
+    csv_text = 'unit_id,arm,outcome\nc1,control,"1\u202f234"\nc2,control,1\nt1,treatment,2\nt2,treatment,3\n'
+    code, output = run_analysis(tmp_path, capsys, csv_text)
+    assert code == 2
+    assert output.out == ""
+    assert "CSV line 2, column outcome: expected a finite number" in output.err
+
+
 def test_reconciled_continuous_export_accepts_dirty_csv_and_matches_welch(tmp_path, capsys):
     ledger = tmp_path / "ledger.csv"
     ledger.write_bytes((
