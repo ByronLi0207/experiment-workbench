@@ -145,6 +145,8 @@ def _plan(args: argparse.Namespace) -> None:
     if args.config_output is None and (args.experiment is not None or args.metric is not None):
         raise ValueError("--experiment and --metric require --config-output")
     if is_binary:
+        if not 0 < args.baseline < 1:
+            raise ValueError("--baseline must be strictly between 0 and 1. Enter 10% as 0.10.")
         minimum = MIN_PLANNED_TOTAL if args.config_output is not None else 2
         plan = plan_sample_size(*binary, **options, minimum_total=minimum)
     elif None not in continuous and binary == (None, None):

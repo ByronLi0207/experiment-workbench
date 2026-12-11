@@ -471,6 +471,14 @@ def test_binary_plan_cli_keeps_existing_results(capsys):
     assert result["absolute_lift"] == pytest.approx(.02)
 
 
+def test_binary_plan_cli_explains_baseline_percentage(capsys):
+    assert main(["plan", "--baseline", "10", "--lift", "2"]) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "--baseline must be strictly between 0 and 1" in output.err
+    assert "10% as 0.10" in output.err
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
