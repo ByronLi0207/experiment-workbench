@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import math
 import re
 from collections import defaultdict
@@ -10,14 +9,14 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from statistics import stdev
-from typing import Iterator, Optional, TextIO
+from typing import Optional
 
 import numpy as np
 from scipy import stats
 
 from .analysis import (
-    AssignmentRows, _assignment_diagnostics, _assignment_hold, _assignment_row, _csv_error,
-    load_assignment_csv, write_reconciliation,
+    AssignmentRows, _assignment_diagnostics, _assignment_hold, _assignment_row, _check_csv_width,
+    _csv_error, _csv_records, load_assignment_csv, write_reconciliation,
 )
 
 _NUMBER = re.compile(
@@ -25,20 +24,6 @@ _NUMBER = re.compile(
     r"|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
 )
 _SWAP_SEPARATORS = str.maketrans(".,", ",.")
-
-
-def _csv_rows(path: Path, handle: TextIO) -> Iterator[tuple[int, list[str]]]:
-    reader = csv.reader(handle, strict=True, skipinitialspace=True)
-    while True:
-        line = reader.line_num + 1
-        try:
-            row = next(reader, None)
-        except csv.Error as error:
-            raise ValueError(f"{path.name}: CSV line {line}: {error}. Check delimiters and closing quotes.") from error
-        if row is None:
-            return
-        if row and (len(row) > 1 or row[0].strip()):
-            yield line, row
 
 
 def _metric_value(
@@ -74,7 +59,7 @@ def _load_arms(
     seen: set[str] = set()
     unit_ids, treatments = [], []
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = _csv_rows(path, handle)
+        rows = _csv_records(path, handle, quote_hint="Check delimiters and closing quotes.")
         header_line, header = next(rows, (1, []))
         names = [name.strip().casefold() for name in header]
         columns = {}
@@ -89,12 +74,7 @@ def _load_arms(
                 raise _csv_error(path, header_line, name, "required header is missing. Add the column to the export.")
 
         for line, row in rows:
-            if len(row) < len(names):
-                raise _csv_error(path, line, names[len(row)], "missing field. Include a cell for every header.")
-            if len(row) > len(names):
-                raise _csv_error(
-                    path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes."
-                )
+            _check_csv_width(path, line, row, names)
             assignment = {name: row[columns[name]] for name in ("unit_id", "arm")}
             unit_id, arm = _assignment_row(assignment, path, line, seen, duplicates)
             by_arm[arm].append(_metric_value(row[columns[metric]].strip(), path, line, metric, number_format))

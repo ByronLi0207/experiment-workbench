@@ -44,7 +44,7 @@ For a conversion lift from 30% to 37.5%, `abtest-workbench plan --baseline 0.30 
 
 Start with the [example report command](../README.md#analyze-a-test) and the files in `examples/`.
 
-Choose a new directory for `--output` on each run. The report also includes `executive-summary.pdf` and `results.json`. `--assignments` is the optional list of randomized units. The report compares it with the outcome export to check for missing units and mismatched assignments.
+Choose a new directory for `--output` on each run. The HTML report comes with `executive-summary.pdf` and `results.json`.
 
 1. Before launch, record the baseline rate, detectable absolute lift, arm
    allocation, alpha, outcome maturity window, decision rule and a fixed horizon
@@ -86,23 +86,20 @@ to check that the outcome export covers the intended units.
 | CSV header | Required when | Meaning |
 | --- | --- | --- |
 | `unit_id` | Always | Stable, unique, opaque identifier for the randomized unit. |
-| `arm` | Always | `control` or `treatment`, with case and outer spaces ignored. |
+| `arm` | Always | `control` or `treatment`. |
 | `outcome` | Always | Literal `0` or `1`. |
 | `covariate` | Independent plan with `pilot_share` | Finite numeric value measured before assignment. Prohibited for pairs. |
 | `segment` | Independent segment analysis | One pre-assignment category per participant. Prohibited for pairs. |
 | `pair_order` | `randomized_pairs` design | Preassigned integer starting at 1. Each pair has one row per arm and completed pair IDs form a contiguous prefix. |
 
-CSV headers and arm values ignore case and outer spaces. Quote amounts with thousands separators, such as `"1,250.00"`. Fill each required cell with the value from your export.
+CSV headers and arm values ignore case and outer spaces. Use a decimal point
+and quote values with thousands separators, such as `"1,250.00"`.
 
-Unrecognized columns are ignored, but fields reserved for the other design
-are rejected. Fill every outcome and
-every covariate or segment cell when its column is present. Duplicate IDs
-and incomplete pairs raise an error. A `pair_order` column requires the
-paired design. The CSV may be
-unordered because `pair_order` provides the prespecified sequence. Do not
-renumber pairs based on when favorable outcomes appear. The
-[independent example](../README.md#analyze-a-test) and [paired example](#check-completed-pairs)
-are ready to run without historical data.
+Unrecognized columns are ignored. Fields reserved for the other design raise
+an error. Fill every outcome and every covariate or segment cell when its
+column is present. Duplicate IDs and incomplete pairs raise an error. The
+CSV can be unordered because `pair_order` specifies the sequence. Keep the
+predeclared pair numbers.
 
 | JSON field | Guidance |
 | --- | --- |
@@ -145,7 +142,7 @@ Rates are in percent. Rate differences, intervals and thresholds are in percenta
 Before seeing outcomes, add `"revenue_guardrail": {"metric_column": "net_revenue_7d_usd", "loss_floor": -1.0}` to the independent plan.
 For a different currency, set the three-letter `currency` code in `revenue_guardrail`, such as `"currency": "CAD"`. The default is USD. Enter all revenue values and a finite loss floor at or below zero in that currency per assigned user. The Newcombe conversion interval must clear zero and the Welch revenue interval must clear the loss floor. Both are two-sided intervals at the plan's confidence level. The decision waits for a matching ledger, a clear allocation check and the planned outcome count.
 
-Export the original shopper key as `unit_id` and the mapped variant as `arm` in both files. In the outcomes file, set `outcome` to 1 when the shopper placed an order and 0 otherwise. Include the revenue column for every assigned shopper, with zero for shoppers who spent nothing. Quote amounts such as `"1,250.00"` and use a decimal point. Filter the cohort before export. The analysis ignores date columns. Use `batch_note` to record the assignment and follow-up windows.
+Use the original shopper key as `unit_id` in both exports. Set `outcome` to 1 for shoppers who placed an order and 0 for everyone else. Include revenue for every assigned shopper, with zero for shoppers who spent nothing. Filter the cohort before export. The analysis ignores date columns. Use `batch_note` for assignment and follow-up windows.
 
 The two rows appear in `index.html`, `executive-summary.pdf` and `metric-results.csv` in the same folder. Each CSV row includes its own `Check` and the `Overall decision`. If the plan includes `batch_note`, both rows include it as `Batch note`. The CSV omits columns with no values. The plan, input digests, unrounded results and interval methods are in `results.json`. Use [the private differences export](#export-assignment-differences) when you need the original IDs for reconciliation.
 
@@ -164,7 +161,7 @@ Rollout criteria met. The primary interval lower bound is above zero and the rev
 Open canada-checkout-report/index.html to review the result and assignment checks.
 ```
 
-All 96 shoppers matched, with 48 per arm. The plan uses a 50/50 split and 95% intervals. Rates are in percent. Rate differences, intervals and thresholds are in percentage points. Revenue is in CAD per assigned user.
+All 96 shoppers matched, with 48 per arm. The plan uses a 50/50 split and 95% intervals. Revenue is in CAD per assigned user.
 
 | Metric | Control | Treatment | Difference | 95% interval | Lower bound must exceed | Check |
 | --- | ---: | ---: | ---: | --- | ---: | --- |
@@ -203,10 +200,10 @@ roster or a mismatch yields an audit hold. The software checks the match and
 records the roster digest. The experiment owner records when the roster was
 frozen and how pairs were randomized and revealed.
 
-Paired mode assumes an independent fair treatment coin for every preformed
-pair and a fixed ordering and follow-up rule. It reports the raw difference
-descriptively. Independent-arm power is supplied as a reference. The default
-bundle omits pair-by-pair evidence and suppresses small outcome cells.
+Follow the [paired design assumptions](methodology.md#design-and-estimand) and
+fix the follow-up rule. The paired report shows the raw difference descriptively
+and includes independent-arm power for reference. The default bundle omits
+pair-by-pair evidence and suppresses small outcome cells.
 
 ### Keep a private pair trace
 
@@ -272,11 +269,9 @@ Binary `analyze` also accepts `--reconciliation-output` with `--assignments` or 
 
 ## Reproduce the sample
 
-On the [HTML sample's GitHub file page](../sample/sample-report.html), choose **Download raw file** and open the downloaded HTML in a browser. You can also open the [PDF summary](../sample/executive-summary.pdf).
-
-Run the installed command to rebuild the report under `output/demo/`. The
-[methodology](methodology.md#monitoring-benchmark) describes the historical replay
-and simulation.
+The [README](../README.md#analyze-a-test) links to the HTML and PDF samples.
+Rebuild the report under `output/demo/` with the installed command. The
+[methodology](methodology.md#monitoring-benchmark) describes the replay and simulation.
 
 ```sh
 abtest-workbench demo
@@ -294,23 +289,18 @@ and [uv](https://docs.astral.sh/uv/). Run from the repository root.
 uv run --locked abtest-workbench demo --output output/demo-locked
 ```
 
-Both commands download the original Hillstrom CSV into `.cache/` if needed and
-verify its SHA-256 digest. Open `index.html` in a browser, send
-`executive-summary.pdf` for a short readout, or inspect `results.json` for
-unrounded results. An output directory per experiment keeps report versions
-easy to trace.
-
-Every run publishes a complete bundle to a new directory. To rerun with an
-existing verified cache, choose a new output path.
+Both commands download and verify the source CSV if needed. Open `index.html`
+for the full report, `executive-summary.pdf` for a short readout, or
+`results.json` for unrounded results. To rerun with a verified cache, choose
+a new output directory.
 
 ```sh
 uv run --locked abtest-workbench demo --offline --output output/demo-rerun
 ```
 
-If the source is unavailable, obtain the original publisher file in accordance
-with [the data notes](../data/README.md), place it at `.cache/hillstrom.csv`, and
-run offline. A checksum error indicates that the copy differs from the
-documented version.
+The [data notes](../data/README.md#access-and-reuse) explain how to supply the
+original CSV when the source is unavailable. A checksum error means the copy
+differs from the documented version.
 
 ## Review and hand off
 

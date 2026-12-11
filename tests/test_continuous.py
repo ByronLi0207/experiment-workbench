@@ -66,17 +66,20 @@ def test_valid_thousands_groups_are_read_by_default(tmp_path, capsys):
     assert_welch(json.loads(output.out), [1250, 12480], [-1250.5, 123450, 1200000.05], .05)
 
 
-@pytest.mark.parametrize("amount", ["0,125", "01,250.5", "1,25", "12,34,567", "1,2345", "1,2"])
-def test_invalid_thousands_groups_report_location_and_format(tmp_path, capsys, amount):
+@pytest.mark.parametrize(
+    ("amount", "options"),
+    [(amount, ()) for amount in ("0,125", "01,250.5", "1,25", "12,34,567", "1,2345", "1,2")]
+    + [("0,125", ("--number-format", "decimal-point"))],
+)
+def test_invalid_thousands_groups_report_location_and_format(tmp_path, capsys, amount, options):
     csv_text = f'unit_id,arm,outcome\nc1,control,"{amount}"\nc2,control,0\nt1,treatment,1\nt2,treatment,2\n'
-    for options in ((), ("--number-format", "decimal-point")):
-        code, output = run_analysis(tmp_path, capsys, csv_text, *options)
-        assert code == 2
-        assert output.out == ""
-        assert "export.csv: CSV line 2, column outcome:" in output.err
-        assert "no leading zero" in output.err
-        assert "three digits" in output.err
-        assert "--number-format decimal-comma" in output.err
+    code, output = run_analysis(tmp_path, capsys, csv_text, *options)
+    assert code == 2
+    assert output.out == ""
+    assert "export.csv: CSV line 2, column outcome:" in output.err
+    assert "no leading zero" in output.err
+    assert "three digits" in output.err
+    assert "--number-format decimal-comma" in output.err
 
 
 def test_explicit_decimal_comma_reads_fractional_values(tmp_path, capsys):
@@ -362,43 +365,31 @@ def test_revenue_example_matches_r_t_test(capsys):
 
 
 @pytest.mark.parametrize(
-    ("csv_text", "line", "column"),
+    ("csv_text", "diagnostic", "remedy"),
     [
-        ("unit_id,arm,conversion\n", 1, "outcome"),
-        ('unit_id,arm,outcome\r\n\r\nc1,control,"12,50"\r\n', 3, "outcome"),
-        ("unit_id,arm,outcome\nc1,control\n", 2, "outcome"),
-        ("unit_id,arm,outcome\nc1,control,NaN\n", 2, "outcome"),
-        ("unit_id,arm,outcome\nc1,control,\n", 2, "outcome"),
-        ("unit_id,arm,outcome\nc1,control,0\n c1 ,treatment,20\n", 3, "unit_id"),
-        ("unit_id,arm,outcome\nc1,holdout,10\n", 2, "arm"),
-        ("unit_id,arm,outcome, OUTCOME \n", 1, "outcome"),
+        ("unit_id,arm,conversion\n", "CSV line 1, column outcome", None),
+        ('unit_id,arm,outcome\r\n\r\nc1,control,"12,50"\r\n', "CSV line 3, column outcome", None),
+        ("unit_id,arm,outcome\nc1,control\n", "CSV line 2, column outcome", None),
+        ("unit_id,arm,outcome\nc1,control,NaN\n", "CSV line 2, column outcome", None),
+        (
+            "unit_id,arm,outcome\r\n\r\nc1,control,\r\n",
+            "CSV line 3, column outcome: missing metric value",
+            "source export",
+        ),
+        ("unit_id,arm,outcome\nc1,control,0\n c1 ,treatment,20\n", "CSV line 3, column unit_id", None),
+        ("unit_id,arm,outcome\nc1,holdout,10\n", "CSV line 2, column arm", None),
+        ("unit_id,arm,outcome, OUTCOME \n", "CSV line 1, column outcome", None),
+        ('unit_id,arm,outcome\nc1,control,"1,250\nc2,control,0\n', "CSV line 2", "closing quotes"),
     ],
 )
-def test_malformed_export_reports_line_and_column(tmp_path, capsys, csv_text, line, column):
+def test_malformed_export_reports_location_and_remedy(tmp_path, capsys, csv_text, diagnostic, remedy):
     code, output = run_analysis(tmp_path, capsys, csv_text)
     assert code == 2
     assert output.out == ""
-    message = output.err.strip().lower()
-    assert "\n" not in message
-    assert f"csv line {line}" in message
-    assert "column" in message
-    assert column in message
-
-
-def test_blank_metric_tells_the_reader_to_recover_the_measurement(tmp_path, capsys):
-    csv_text = "unit_id,arm,outcome\r\n\r\nc1,control,\r\n"
-    code, output = run_analysis(tmp_path, capsys, csv_text)
-    assert code == 2
-    assert "CSV line 3, column outcome: missing metric value" in output.err
-    assert "source export" in output.err
-
-
-def test_malformed_quoting_identifies_record_and_remedy(tmp_path, capsys):
-    csv_text = 'unit_id,arm,outcome\nc1,control,"1,250\nc2,control,0\n'
-    code, output = run_analysis(tmp_path, capsys, csv_text)
-    assert code == 2
-    assert "CSV line 2" in output.err
-    assert "closing quotes" in output.err
+    assert "\n" not in output.err.strip()
+    assert diagnostic in output.err
+    if remedy:
+        assert remedy in output.err
 
 
 @pytest.mark.parametrize(

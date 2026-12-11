@@ -138,8 +138,7 @@ def test_independent_decision_and_public_bundle(tmp_path):
     assert "How many units for the next test?" not in pdf
 
 
-@pytest.fixture
-def checkout_export(tmp_path):
+def test_checkout_reports_cohort_verification_and_borderline_interval(tmp_path, capsys):
     rows = [
         (f"{prefix}{index:03}", arm, int(index <= events))
         for prefix, arm, events in (("c", "control", 22), ("t", "treatment", 36))
@@ -149,11 +148,7 @@ def checkout_export(tmp_path):
     config = config_for(tmp_path, planned_total=480, absolute_lift=.045)
     assignments = tmp_path / "assignments.csv"
     assignments.write_text("unit_id,arm\n" + "".join(f"{uid},{arm}\n" for uid, arm, _ in rows))
-    return data, config, assignments
 
-
-def test_outcome_only_decision_headline_flags_unverified_cohort(tmp_path, capsys, checkout_export):
-    data, config, assignments = checkout_export
     warning = "Full assignment cohort unverified."
     code, output = run(tmp_path, data, config)
     assert code == 0
@@ -164,15 +159,9 @@ def test_outcome_only_decision_headline_flags_unverified_cohort(tmp_path, capsys
     assert f"<h2>{warning} Evidence of a higher rate</h2>" in html
     assert f"{warning} Evidence of a higher rate" in " ".join(pdf.split())
 
-    code, _ = run(tmp_path, data, config, name="verified", extra=("--assignments", str(assignments)))
+    code, output = run(tmp_path, data, config, name="verified", extra=("--assignments", str(assignments)))
     assert code == 0
     assert capsys.readouterr().out.startswith("Evidence of a higher rate: +5.83 pp")
-
-
-def test_borderline_score_p_and_newcombe_interval_explain_decision(tmp_path, checkout_export):
-    data, config, assignments = checkout_export
-    code, output = run(tmp_path, data, config, extra=("--assignments", str(assignments)))
-    assert code == 0
     primary = results_at(output)["primary"]
     assert primary["p_value"] < .05 and primary["ci_lower"] < 0 < primary["ci_upper"]
     html = (output / "index.html").read_text().split("<h2>Allocation check</h2>")[0]

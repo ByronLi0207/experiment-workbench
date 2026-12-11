@@ -13,7 +13,7 @@ import sys
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, TextIO
 
 import numpy as np
 
@@ -185,6 +185,28 @@ def _csv_error(path: Path, line: int, column: str, message: str) -> ValueError:
     return ValueError(f"{path.name}: CSV line {line}, column {column}: {message}")
 
 
+def _csv_records(path: Path, handle: TextIO, *, quote_hint: str) -> Iterator[tuple[int, list[str]]]:
+    reader = csv.reader(handle, strict=True, skipinitialspace=True)
+    while True:
+        line = reader.line_num + 1
+        try:
+            row = next(reader, None)
+        except csv.Error as error:
+            raise ValueError(f"{path.name}: CSV line {line}: {error}. {quote_hint}") from error
+        if row is None:
+            return
+        if row and (len(row) > 1 or row[0].strip()):
+            yield line, row
+
+
+def _check_csv_width(path: Path, line: int, row: list[str], names: list[str]) -> None:
+    if len(row) < len(names):
+        column = names[len(row)] or str(len(row) + 1)
+        raise _csv_error(path, line, column, "missing field. Include a cell for every header.")
+    if len(row) > len(names):
+        raise _csv_error(path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes.")
+
+
 def _input_csv(
     path: Path, required: set[str], *, excluded: Optional[str] = None,
 ) -> tuple[bytes, set[str], Iterator[tuple[int, dict[str, str]]]]:
@@ -194,23 +216,9 @@ def _input_csv(
     # Older CSV readers reject NUL before we can name its column. Strict UTF-8 cannot contain this surrogate.
     if has_nul:
         source_text = source_text.replace("\x00", "\udc00")
-    reader = csv.reader(io.StringIO(source_text, newline=""), strict=True, skipinitialspace=True)
-
-    def records() -> Iterator[tuple[int, list[str]]]:
-        while True:
-            line = reader.line_num + 1
-            try:
-                row = next(reader, None)
-            except csv.Error as error:
-                raise ValueError(f"{path.name}: CSV line {line}: {error}. Check quoted fields.") from error
-            if row is None:
-                return
-            if has_nul:
-                row = [cell.replace("\udc00", "\x00") for cell in row]
-            if row and (len(row) > 1 or row[0].strip()):
-                yield line, row
-
-    source = records()
+    source = _csv_records(path, io.StringIO(source_text, newline=""), quote_hint="Check quoted fields.")
+    if has_nul:
+        source = ((line, [cell.replace("\udc00", "\x00") for cell in row]) for line, row in source)
     header_line, header = next(source, (1, []))
     names = [name.strip().casefold() for name in header]
     fields: set[str] = set()
@@ -226,13 +234,7 @@ def _input_csv(
 
     def rows() -> Iterator[tuple[int, dict[str, str]]]:
         for line, row in source:
-            if len(row) < len(names):
-                column = names[len(row)] or str(len(row) + 1)
-                raise _csv_error(path, line, column, "missing field. Include a cell for every header.")
-            if len(row) > len(names):
-                raise _csv_error(
-                    path, line, str(len(names) + 1), "unexpected field. Enclose values containing commas in quotes."
-                )
+            _check_csv_width(path, line, row, names)
             yield line, dict(zip(names, row))
 
     return payload, fields, rows()
